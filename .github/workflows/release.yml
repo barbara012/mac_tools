@@ -19,21 +19,26 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build-and-package:
     name: Build arm64 macOS DMGs
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Go (for 冰美式 core/helper)
+      - name: Setup Go (when any app includes a go.mod)
+        if: hashFiles('apps/**/go.mod') != ''
         uses: actions/setup-go@v5
         with:
           go-version-file: apps/iced-americano/core-go/go.mod
           cache: true
-          cache-dependency-path: apps/iced-americano/core-go/go.sum
+          cache-dependency-path: apps/**/go.sum
 
       - name: Show toolchain versions
         run: |
@@ -41,36 +46,31 @@ jobs:
           uname -m
           xcodebuild -version
           swift --version
-          go version
+          if command -v go >/dev/null 2>&1; then go version; fi
 
-      - name: Build, test & package all three macOS apps
+      - name: Validate manifest, scripts & installer catalog
         run: |
-          chmod +x scripts/package_all.sh \
-                   apps/lunacal/scripts/bundle_app.sh \
-                   apps/lunacal/scripts/generate_icon.swift \
-                   apps/cleanlens/scripts/bundle_app.sh \
-                   apps/cleanlens/scripts/generate_icon.swift \
-                   apps/iced-americano/scripts/build_app.sh
-          bash scripts/package_all.sh
+          chmod +x install.sh scripts/package_all.sh
+          find apps -path '*/scripts/*' -type f -exec chmod +x {} +
+          bash scripts/package_all.sh --check
+          bash install.sh --list
 
-      - name: Verify DMGs and app signatures
+      - name: Build, test & package all apps in apps.manifest
+        run: bash scripts/package_all.sh
+
+      - name: Verify all generated DMGs
         run: |
           for dmg in release-dist/*.dmg; do
             echo "Verifying $dmg..."
             hdiutil verify "$dmg"
           done
-          codesign --verify --deep --strict apps/lunacal/dist/LunaCal.app
-          codesign --verify --deep --strict apps/cleanlens/dist/CleanLens.app
-          codesign --verify --deep --strict apps/iced-americano/dist/冰美式.app
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: mac-tools-arm64-installers
           path: |
-            release-dist/LunaCal-arm64.dmg
-            release-dist/CleanLens-arm64.dmg
-            release-dist/IcedAmericano-arm64.dmg
+            release-dist/*.dmg
             release-dist/MacTools-arm64.zip
             release-dist/SHA256SUMS.txt
           retention-days: 30
@@ -81,30 +81,8 @@ jobs:
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag }}
           name: mac_tools ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag }}
-          generate_release_notes: true
-          body: |
-            ## 🚀 一键安装（推荐给同事或直接丢给 AI Agent）
-
-            ```bash
-            # 安装全部三款工具（自动下载安装包、放入 /Applications 并解除隔离）
-            curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash
-
-            # 或单独安装某一款
-            curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash -s -- lunacal
-            curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash -s -- cleanlens
-            curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash -s -- iced-americano
-            ```
-
-            ## 📦 包含安装包（Apple Silicon / M 系列芯片）
-            * **LunaCal-arm64.dmg**（macOS 14.0+）：高性能原生菜单栏农历 / 节假日 / 日程提醒
-            * **CleanLens-arm64.dmg**（macOS 14.0+）：原生 macOS 应用清理与卸载残留扫描
-            * **IcedAmericano-arm64.dmg**（macOS 15.0+）：冰美式原生 macOS 代理工具
-            * **MacTools-arm64.zip**：三合一打包合集
-
-            > 若手动下载 `.dmg` 后首次打开提示「已损坏」或「无法验证开发者」，请拖入 `/Applications` 后在终端运行：`xattr -cr /Applications/LunaCal.app /Applications/CleanLens.app /Applications/冰美式.app`
+          body_path: release-dist/RELEASE_NOTES.md
           files: |
-            release-dist/LunaCal-arm64.dmg
-            release-dist/CleanLens-arm64.dmg
-            release-dist/IcedAmericano-arm64.dmg
+            release-dist/*.dmg
             release-dist/MacTools-arm64.zip
             release-dist/SHA256SUMS.txt

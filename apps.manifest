@@ -1,0 +1,13 @@
+# mac_tools app registry (Single Source of Truth)
+# Format (10 pipe-separated fields):
+#   id|app_bundle|dmg_name|vol_name|process_name|min_macos|build_script|build_deps|aliases|summary
+#
+# Conventions for every app registered here:
+#   1. Source lives under apps/<id>/
+#   2. build_script must respect SKIP_TESTS=1 and output an ad-hoc signed bundle at apps/<id>/dist/<app_bundle>
+#   3. dmg_name must be ASCII-only (e.g. FooBar-arm64.dmg) for stable GitHub Release URLs
+#   4. build_deps is 'none' or comma-separated extra CLI tools required for source builds beyond Swift (e.g. 'go')
+#
+lunacal|LunaCal.app|LunaCal-arm64.dmg|LunaCal|LunaCal|14|apps/lunacal/scripts/bundle_app.sh|none|lunacal,日历,农历|超轻量 (<1 MB) 菜单栏农历、2025-2027 法定休/班、全异步 EventKit 日程与提醒
+cleanlens|CleanLens.app|CleanLens-arm64.dmg|CleanLens|CleanLens|14|apps/cleanlens/scripts/bundle_app.sh|none|cleanlens,清理,卸载|原生 macOS 空间分析、微信空间清理、应用深度卸载与残留精准扫描
+iced-americano|冰美式.app|IcedAmericano-arm64.dmg|IcedAmericano|IcedAmericano|15|apps/iced-americano/scripts/build_app.sh|go|iced-americano,icedamericano,冰美式,代理|原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端

@@ -1,25 +1,227 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unified build & DMG packaging script used both locally and in GitHub Actions.
+# ==============================================================================
+# Unified manifest-driven build, validation & DMG packaging script.
+# Used both locally and in GitHub Actions.
+#
+# Usage:
+#   bash scripts/package_all.sh                 # Validate, build & package all apps
+#   bash scripts/package_all.sh --check         # Fast static & manifest checks only
+#   bash scripts/package_all.sh lunacal         # Build & package only selected app(s)
+# ==============================================================================
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MANIFEST="$ROOT/apps.manifest"
 OUT_DIR="${OUT_DIR:-$ROOT/release-dist}"
+REPO_SLUG="barbara012/mac_tools"
+
+CHECK_ONLY=0
+FILTER_IDS=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check) CHECK_ONLY=1; shift ;;
+        -h|--help)
+            echo "Usage: bash scripts/package_all.sh [--check] [app-id ...]"
+            exit 0
+            ;;
+        *)
+            FILTER_IDS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [ ! -f "$MANIFEST" ]; then
+    echo "❌ Missing manifest file: $MANIFEST" >&2
+    exit 1
+fi
+
+APP_IDS=()
+APP_BUNDLES=()
+APP_DMGS=()
+APP_VOLS=()
+APP_PROCS=()
+APP_MIN_OS=()
+APP_BUILD_SCRIPTS=()
+APP_BUILD_DEPS=()
+APP_ALIASES=()
+APP_SUMMARIES=()
+
+load_and_validate_manifest() {
+    local line_no=0
+    while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+        line_no=$((line_no + 1))
+        local line="${raw_line%$'\r'}"
+        case "$line" in
+            ""|\#*) continue ;;
+        esac
+
+        local id app_bundle dmg_name vol_name process_name min_macos build_script build_deps aliases summary extra
+        IFS='|' read -r id app_bundle dmg_name vol_name process_name min_macos build_script build_deps aliases summary extra <<EOF
+$line
+EOF
+        if [ -n "${extra:-}" ] || [ -z "$id" ] || [ -z "$app_bundle" ] || [ -z "$dmg_name" ] || [ -z "$vol_name" ] || [ -z "$process_name" ] || [ -z "$min_macos" ] || [ -z "$build_script" ] || [ -z "$build_deps" ] || [ -z "$aliases" ] || [ -z "$summary" ]; then
+            echo "❌ Invalid apps.manifest format at line $line_no (expected 10 pipe-separated fields): $line" >&2
+            exit 1
+        fi
+
+        # Validate unique ID
+        if [ ${#APP_IDS[@]} -gt 0 ]; then
+            local existing
+            for existing in "${APP_IDS[@]}"; do
+                if [ "$existing" = "$id" ]; then
+                    echo "❌ Duplicate app id '$id' at line $line_no" >&2
+                    exit 1
+                fi
+            done
+        fi
+
+        # Validate ASCII-only dmg_name
+        case "$dmg_name" in
+            *[!a-zA-Z0-9._-]*|*.dmg)
+                if [ "${dmg_name%.dmg}" = "$dmg_name" ]; then
+                    echo "❌ dmg_name must end with .dmg at line $line_no: $dmg_name" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+        if printf '%s' "$dmg_name" | LC_ALL=C grep -q '[^a-zA-Z0-9._-]'; then
+            echo "❌ dmg_name must be ASCII-only ([a-zA-Z0-9._-]) at line $line_no: $dmg_name" >&2
+            exit 1
+        fi
+
+        # Validate integer min_macos
+        case "$min_macos" in
+            *[!0-9]*)
+                echo "❌ min_macos must be an integer at line $line_no: $min_macos" >&2
+                exit 1
+                ;;
+        esac
+
+        if [ ! -d "$ROOT/apps/$id" ]; then
+            echo "❌ Missing app directory: apps/$id (line $line_no)" >&2
+            exit 1
+        fi
+        if [ ! -f "$ROOT/$build_script" ]; then
+            echo "❌ Missing build script: $build_script (line $line_no)" >&2
+            exit 1
+        fi
+
+        APP_IDS+=("$id")
+        APP_BUNDLES+=("$app_bundle")
+        APP_DMGS+=("$dmg_name")
+        APP_VOLS+=("$vol_name")
+        APP_PROCS+=("$process_name")
+        APP_MIN_OS+=("$min_macos")
+        APP_BUILD_SCRIPTS+=("$build_script")
+        APP_BUILD_DEPS+=("$build_deps")
+        APP_ALIASES+=("$aliases")
+        APP_SUMMARIES+=("$summary")
+    done < "$MANIFEST"
+
+    if [ ${#APP_IDS[@]} -eq 0 ]; then
+        echo "❌ apps.manifest contains no app entries." >&2
+        exit 1
+    fi
+}
+
+run_static_checks() {
+    echo "==> Validating manifest & shell scripts (${#APP_IDS[@]} apps)..."
+    bash -n "$ROOT/install.sh"
+    bash -n "$ROOT/scripts/package_all.sh"
+
+    local i=0
+    while [ "$i" -lt "${#APP_IDS[@]}" ]; do
+        bash -n "$ROOT/${APP_BUILD_SCRIPTS[$i]}"
+        i=$((i + 1))
+    done
+
+    # Guard against hardcoded personal home paths (e.g. /Users/<username>/...)
+    local home_pat='/''Users/[A-Za-z0-9._-]+/'
+    if grep -rnE "$home_pat" "$ROOT/apps.manifest" "$ROOT/install.sh" "$ROOT/scripts" "$ROOT/apps" \
+        --exclude-dir=.build --exclude-dir=build --exclude-dir=dist >/dev/null 2>&1; then
+        echo "❌ Hardcoded personal home path detected:" >&2
+        grep -rnE "$home_pat" "$ROOT/apps.manifest" "$ROOT/install.sh" "$ROOT/scripts" "$ROOT/apps" \
+            --exclude-dir=.build --exclude-dir=build --exclude-dir=dist >&2
+        exit 1
+    fi
+    echo "✅ Static checks passed."
+}
+
+load_and_validate_manifest
+run_static_checks
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    exit 0
+fi
+
+# Determine which indices to build/package
+SELECTED_INDICES=()
+PACKAGING_ALL=1
+if [ ${#FILTER_IDS[@]} -eq 0 ]; then
+    i=0
+    while [ "$i" -lt "${#APP_IDS[@]}" ]; do
+        SELECTED_INDICES+=("$i")
+        i=$((i + 1))
+    done
+else
+    PACKAGING_ALL=0
+    for want in "${FILTER_IDS[@]}"; do
+        found=-1
+        i=0
+        while [ "$i" -lt "${#APP_IDS[@]}" ]; do
+            if [ "${APP_IDS[$i]}" = "$want" ]; then
+                found="$i"
+                break
+            fi
+            i=$((i + 1))
+        done
+        if [ "$found" -lt 0 ]; then
+            echo "❌ Unknown app id in apps.manifest: $want" >&2
+            exit 1
+        fi
+        SELECTED_INDICES+=("$found")
+    done
+fi
 
 mkdir -p "$OUT_DIR"
 
-if [ "${SKIP_BUILD:-0}" != "1" ]; then
-    echo "=== [1/3] Building LunaCal ==="
-    bash "$ROOT/apps/lunacal/scripts/bundle_app.sh"
+# 1. Build & verify codesign for each selected app
+total="${#SELECTED_INDICES[@]}"
+step=0
+for idx in "${SELECTED_INDICES[@]}"; do
+    step=$((step + 1))
+    id="${APP_IDS[$idx]}"
+    bundle="${APP_BUNDLES[$idx]}"
+    build_script="${APP_BUILD_SCRIPTS[$idx]}"
+    built_app="$ROOT/apps/$id/dist/$bundle"
 
-    echo "=== [2/3] Building CleanLens ==="
-    bash "$ROOT/apps/cleanlens/scripts/bundle_app.sh"
+    if [ "${SKIP_BUILD:-0}" != "1" ]; then
+        echo "=== [$step/$total] Building $id ($bundle) ==="
+        bash "$ROOT/$build_script"
+    fi
 
-    echo "=== [3/3] Building 冰美式 (IcedAmericano) ==="
-    bash "$ROOT/apps/iced-americano/scripts/build_app.sh"
-fi
+    if [ ! -d "$built_app" ]; then
+        echo "❌ Expected built app bundle not found: $built_app" >&2
+        exit 1
+    fi
+    codesign --verify --deep --strict "$built_app"
+done
+
+# 2. Generate dynamic first-launch guide covering all selected apps
+XATTR_PATHS=""
+for idx in "${SELECTED_INDICES[@]}"; do
+    b="${APP_BUNDLES[$idx]}"
+    case "$b" in
+        *" "*) XATTR_PATHS="${XATTR_PATHS} \"/Applications/${b}\"" ;;
+        *)     XATTR_PATHS="${XATTR_PATHS} /Applications/${b}" ;;
+    esac
+done
 
 GUIDE="$OUT_DIR/安装与首次打开说明.txt"
-cat > "$GUIDE" <<'EOF'
+cat > "$GUIDE" <<EOF
 ==================================================
   mac_tools — 安装与首次打开说明 (Apple Silicon)
 ==================================================
@@ -28,16 +230,20 @@ cat > "$GUIDE" <<'EOF'
 2. 由于应用采用本地 Ad-hoc 自签名（未经苹果公证），首次打开若提示
    「已损坏」或「无法验证开发者」，请打开「终端」执行：
 
-   xattr -cr /Applications/LunaCal.app /Applications/CleanLens.app /Applications/冰美式.app
+   xattr -cr${XATTR_PATHS}
 
    或在「系统设置 → 隐私与安全性」最下方点击「仍要打开」。
 
 也可以使用一行命令自动安装（自动解除隔离属性）：
-   curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh | bash
 
-项目主页：https://github.com/barbara012/mac_tools
+查看全部可用工具：
+   curl -fsSL https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh | bash -s -- --list
+
+项目主页：https://github.com/${REPO_SLUG}
 EOF
 
+# 3. Create individual DMGs
 make_dmg() {
     local app_src="$1"
     local app_name="$2"
@@ -56,17 +262,64 @@ make_dmg() {
     rm -rf "$stage"
 }
 
-make_dmg "$ROOT/apps/lunacal/dist/LunaCal.app"        "LunaCal.app"   "LunaCal"       "$OUT_DIR/LunaCal-arm64.dmg"
-make_dmg "$ROOT/apps/cleanlens/dist/CleanLens.app"    "CleanLens.app" "CleanLens"     "$OUT_DIR/CleanLens-arm64.dmg"
-make_dmg "$ROOT/apps/iced-americano/dist/冰美式.app"  "冰美式.app"    "IcedAmericano" "$OUT_DIR/IcedAmericano-arm64.dmg"
+DMG_FILES=()
+for idx in "${SELECTED_INDICES[@]}"; do
+    id="${APP_IDS[$idx]}"
+    bundle="${APP_BUNDLES[$idx]}"
+    dmg="${APP_DMGS[$idx]}"
+    vol="${APP_VOLS[$idx]}"
+    make_dmg "$ROOT/apps/$id/dist/$bundle" "$bundle" "$vol" "$OUT_DIR/$dmg"
+    DMG_FILES+=("$dmg")
+done
 
-echo "==> Creating combined zip archive..."
+# 4. Create combined zip, checksums & dynamic GitHub Release notes
 (
     cd "$OUT_DIR"
-    rm -f MacTools-arm64.zip SHA256SUMS.txt
-    zip -0 MacTools-arm64.zip LunaCal-arm64.dmg CleanLens-arm64.dmg IcedAmericano-arm64.dmg 安装与首次打开说明.txt
-    shasum -a 256 LunaCal-arm64.dmg CleanLens-arm64.dmg IcedAmericano-arm64.dmg MacTools-arm64.zip > SHA256SUMS.txt
+    rm -f SHA256SUMS.txt
+    if [ "$PACKAGING_ALL" -eq 1 ]; then
+        echo "==> Creating combined zip archive (MacTools-arm64.zip)..."
+        rm -f MacTools-arm64.zip
+        zip -0 MacTools-arm64.zip "${DMG_FILES[@]}" "安装与首次打开说明.txt"
+        shasum -a 256 "${DMG_FILES[@]}" MacTools-arm64.zip > SHA256SUMS.txt
+    else
+        shasum -a 256 "${DMG_FILES[@]}" > SHA256SUMS.txt
+    fi
 )
+
+NOTES="$OUT_DIR/RELEASE_NOTES.md"
+{
+    cat <<EOF
+## 🚀 一键安装（推荐给同事或直接丢给 AI Agent）
+
+\`\`\`bash
+# 查看当前工具箱全部应用及安装状态
+curl -fsSL https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh | bash -s -- --list
+
+# 安装 / 更新全部工具（自动下载安装包、放入 /Applications 并解除隔离）
+curl -fsSL https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh | bash
+
+# 或单独安装某一款
+EOF
+    for idx in "${SELECTED_INDICES[@]}"; do
+        echo "curl -fsSL https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh | bash -s -- ${APP_IDS[$idx]}"
+    done
+    cat <<EOF
+\`\`\`
+
+## 📦 包含安装包（Apple Silicon / M 系列芯片）
+
+EOF
+    for idx in "${SELECTED_INDICES[@]}"; do
+        echo "* **${APP_DMGS[$idx]}**（\`${APP_BUNDLES[$idx]}\`，macOS ${APP_MIN_OS[$idx]}.0+）：${APP_SUMMARIES[$idx]}"
+    done
+    if [ "$PACKAGING_ALL" -eq 1 ]; then
+        echo "* **MacTools-arm64.zip**：全部工具打包合集"
+    fi
+    cat <<EOF
+
+> 若手动下载 \`.dmg\` 后首次打开提示「已损坏」或「无法验证开发者」，请拖入 \`/Applications\` 后在终端运行：\`xattr -cr${XATTR_PATHS}\`
+EOF
+} > "$NOTES"
 
 echo "✅ Packaging complete! Outputs in $OUT_DIR:"
 ls -lh "$OUT_DIR"

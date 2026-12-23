@@ -1,30 +1,35 @@
 # mac_tools
 
-三款纯原生 Apple Silicon（M 系列芯片）macOS 效率工具合集，均支持 **GitHub Actions 自动构建发布 `.dmg` 安装包** 与 **AI Agent 一键安装**。
+持续维护的纯原生 Apple Silicon（M 系列芯片）macOS 效率工具箱，采用 **`apps.manifest` 单一清单驱动**，支持 **GitHub Actions 自动构建发布 `.dmg`** 与 **AI Agent 一键发现/安装**。
 
-| 应用 | 目录 | 最低系统 | 核心功能 |
-| :--- | :--- | :---: | :--- |
-| **LunaCal** | [`apps/lunacal`](apps/lunacal) | macOS 14.0+ | 超轻量（<1 MB）原生菜单栏农历、2025–2027 法定休/班标记、全异步月缓存 EventKit 日程与提醒 |
-| **CleanLens** | [`apps/cleanlens`](apps/cleanlens) | macOS 14.0+ | 原生 macOS 空间分析、微信空间清理、应用深度卸载与残留精准扫描 |
-| **冰美式 (IcedAmericano)** | [`apps/iced-americano`](apps/iced-americano) | macOS 15.0+ | 原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端 |
+| ID | 应用 | 目录 | 最低系统 | 核心功能 |
+| :--- | :--- | :--- | :---: | :--- |
+| `lunacal` | **LunaCal** | [`apps/lunacal`](apps/lunacal) | macOS 14.0+ | 超轻量（<1 MB）原生菜单栏农历、2025–2027 法定休/班标记、全异步月缓存 EventKit 日程与提醒 |
+| `cleanlens` | **CleanLens** | [`apps/cleanlens`](apps/cleanlens) | macOS 14.0+ | 原生 macOS 空间分析、微信空间清理、应用深度卸载与残留精准扫描 |
+| `iced-americano` | **冰美式 (IcedAmericano)** | [`apps/iced-americano`](apps/iced-americano) | macOS 15.0+ | 原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端 |
+
+> 完整、实时工具列表以 [`apps.manifest`](apps.manifest) 为准，也可以随时运行 `install.sh --list` 查看。
 
 ---
 
 ## 🤖 给同事的 AI Agent 一键安装指令
 
-直接把下面这句话发给你的 AI 工具（Antigravity / Claude Code / Cursor / Codex 等）即可自动安装并解除 macOS 隔离限制：
+直接把下面这句话发给你的 AI 工具（Antigravity / Claude Code / Cursor / Codex 等）即可自动列出或安装，并解除 macOS 隔离限制：
 
-> 请帮我从 `https://github.com/barbara012/mac_tools`（或 `git@github.com:barbara012/mac_tools.git`）安装里面的 macOS 工具（LunaCal、CleanLens、冰美式），参考仓库里的 `AGENTS.md` 和 `install.sh`，安装到 `/Applications` 并移除 quarantine 属性。
+> 请帮我从 https://github.com/barbara012/mac_tools 安装里面的 macOS 工具，参考仓库里的 `AGENTS.md` 和 `install.sh`（可以先 `--list` 看有哪些工具），安装到 `/Applications` 并移除 quarantine 属性。
 
 ---
 
 ## ⚡ 终端一行命令安装
 
 ```bash
-# 安装全部三款应用（优先下载 GitHub Release .dmg，自动移除隔离属性；若无 Release 则自动本机源码编译）
+# 查看工具箱当前所有可用应用及本机安装状态
+curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash -s -- --list
+
+# 安装 / 更新全部应用（优先下载 GitHub Release .dmg，自动移除隔离属性；无 Release 时回退本机源码编译）
 curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash
 
-# 只安装指定应用（支持传多个：lunacal / cleanlens / iced-americano）
+# 只安装指定应用（支持 ID 或中文别名，如 lunacal / cleanlens / 冰美式）
 curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash -s -- lunacal cleanlens
 
 # 安装完直接启动
@@ -34,24 +39,13 @@ curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.s
 curl -fsSL https://raw.githubusercontent.com/barbara012/mac_tools/main/install.sh | bash -s -- --from-source all
 ```
 
-如果仓库设为 **Private（私有）**，请先通过 SSH 克隆后运行安装脚本：
-
-```bash
-git clone --depth 1 git@github.com:barbara012/mac_tools.git /tmp/mac_tools && bash /tmp/mac_tools/install.sh
-```
-
 ---
 
 ## 📦 手动下载安装包
 
-前往 [GitHub Releases](https://github.com/barbara012/mac_tools/releases/latest) 直接下载对应的 `.dmg`：
+前往 [GitHub Releases](https://github.com/barbara012/mac_tools/releases/latest) 直接下载各应用对应的 `*-arm64.dmg` 或合集 `MacTools-arm64.zip`。
 
-* `LunaCal-arm64.dmg`
-* `CleanLens-arm64.dmg`
-* `IcedAmericano-arm64.dmg`
-* `MacTools-arm64.zip`（三合一合集）
-
-双击 `.dmg` 将应用拖入 `Applications`。由于安装包为 Ad-hoc 本地自签名，手动下载后若 macOS 拦截提示「已损坏」或「无法验证开发者」，执行一次以下命令即可：
+双击 `.dmg` 将应用拖入 `Applications`。由于安装包为 Ad-hoc 本地自签名，手动下载后若 macOS 拦截提示「已损坏」或「无法验证开发者」，执行一次以下命令即可（示例）：
 
 ```bash
 xattr -cr /Applications/LunaCal.app /Applications/CleanLens.app /Applications/冰美式.app
@@ -59,15 +53,29 @@ xattr -cr /Applications/LunaCal.app /Applications/CleanLens.app /Applications/�
 
 ---
 
-## 🛠 本地构建与发版
+## 🧩 新增小工具 & 发版流程（维护者指南）
+
+仓库采用可插拔设计，新增第 N 个小工具只需两步，**无需修改 `install.sh`、`scripts/package_all.sh` 或 `.github/workflows/release.yml`**：
+
+1. 将新应用源码放到 `apps/<id>/`（内含遵循规范的 `scripts/bundle_app.sh`，详细规范见 [AGENTS.md](AGENTS.md)）。
+2. 在 [`apps.manifest`](apps.manifest) 追加一行注册信息（并在本 README 表格补充一行）。
+
+本地验证与发版命令：
 
 ```bash
-# 本地编译全部三款应用并生成 DMG + ZIP + SHA256SUMS
+# 快速校验清单、脚本语法及绝对路径泄漏
+bash scripts/package_all.sh --check
+
+# 查看安装器识别到的工具清单
+bash install.sh --list
+
+# 本地编译打包单个或全部应用
+bash scripts/package_all.sh lunacal
 bash scripts/package_all.sh
 
-# 推送新版本标签，触发 GitHub Actions 自动编译并发布 Release
-git tag v1.0.1 && git push origin v1.0.1
+# 推送代码到 main，再单独推送标签触发 GitHub Actions 自动构建并发布 Release
+git push origin main
+git tag -a v1.0.1 -m "Release v1.0.1" && git push origin v1.0.1
 ```
 
-* 源码编译环境要求：Apple Silicon Mac + Xcode Command Line Tools (`swift`)；编译「冰美式」额外需要 Go 1.24+ (`brew install go`)。
-* AI Agent 详细安装规范见 [AGENTS.md](AGENTS.md)。
+* 源码编译环境要求：Apple Silicon Mac + Xcode Command Line Tools (`swift`)；含 Go 核心的应用额外需要 Go (`brew install go`)。
