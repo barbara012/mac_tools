@@ -304,10 +304,8 @@ struct NetworkToolsView: View {
                 HStack(spacing: 8) {
                     if state.helperStatus.installed {
                         if state.helperNeedsUpdate {
-                            Button(installingHelper ? "正在升级…" : "一键同步升级") {
-                                installingHelper = true
+                            Button(state.isUpgradingHelper ? "正在升级…" : "一键同步升级") {
                                 Task {
-                                    defer { installingHelper = false }
                                     do {
                                         try await state.upgradeEnhancedHelper()
                                     } catch {
@@ -315,13 +313,13 @@ struct NetworkToolsView: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .background(BrandColors.accentOrange, in: Capsule())
-                            .disabled(installingHelper)
+                            .disabled(state.isUpgradingHelper)
                         }
                         Button("卸载助手") { state.uninstallEnhancedHelper() }
                             .buttonStyle(.plain)

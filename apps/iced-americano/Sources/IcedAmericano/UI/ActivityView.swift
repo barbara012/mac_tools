@@ -316,32 +316,31 @@ struct ActivityView: View {
 
             // One-click persistent local override rules for this host / process
             let targetHost = conn.host.isEmpty ? conn.destinationIP : conn.host
-            let isIPTarget = conn.host.isEmpty
+            let isIPTarget = ConfigParser.isIPLiteral(targetHost)
             let primaryProxyGroup = state.proxyGroups.first?.name ?? "Proxy"
 
             if !targetHost.isEmpty {
+                let makeRule: (String) -> String = { policy in
+                    if isIPTarget {
+                        let cidr = ConfigParser.sanitizeCidr(targetHost) ?? "\(targetHost)/32"
+                        let ruleType = cidr.contains(":") ? "IP-CIDR6" : "IP-CIDR"
+                        return "\(ruleType),\(cidr),\(policy),no-resolve"
+                    }
+                    return "DOMAIN,\(targetHost),\(policy)"
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("一键加入本地置顶规则（更新订阅不丢失）")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 6) {
                         quickRuleButton("直连", tint: BrandColors.accentGreen) {
-                            let r = isIPTarget
-                                ? "IP-CIDR,\(targetHost)\(targetHost.contains(":") ? "/128" : "/32"),DIRECT,no-resolve"
-                                : "DOMAIN,\(targetHost),DIRECT"
-                            state.addOverrideRule(r)
+                            state.addOverrideRule(makeRule("DIRECT"))
                         }
                         quickRuleButton("走代理", tint: BrandColors.accentBlue) {
-                            let r = isIPTarget
-                                ? "IP-CIDR,\(targetHost)\(targetHost.contains(":") ? "/128" : "/32"),\(primaryProxyGroup),no-resolve"
-                                : "DOMAIN,\(targetHost),\(primaryProxyGroup)"
-                            state.addOverrideRule(r)
+                            state.addOverrideRule(makeRule(primaryProxyGroup))
                         }
                         quickRuleButton("拒绝", tint: BrandColors.accentRed) {
-                            let r = isIPTarget
-                                ? "IP-CIDR,\(targetHost)\(targetHost.contains(":") ? "/128" : "/32"),REJECT,no-resolve"
-                                : "DOMAIN,\(targetHost),REJECT"
-                            state.addOverrideRule(r)
+                            state.addOverrideRule(makeRule("REJECT"))
                         }
                     }
                     if !conn.process.isEmpty {

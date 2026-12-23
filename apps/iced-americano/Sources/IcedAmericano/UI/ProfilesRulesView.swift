@@ -21,7 +21,6 @@ struct ProfilesRulesView: View {
     @State private var fakeIpDraft = ""
     @State private var routeExcludeDraft = ""
     @State private var skipProxyDraft = ""
-    @State private var overrideDraftsLoaded = false
 
     private var overrideParsedRules: [ParsedRule] {
         ConfigParser.parseOverrideRules(state.localOverrides.prependRules)
@@ -113,8 +112,20 @@ struct ProfilesRulesView: View {
             .padding(.top, 62)
             .padding(.bottom, 92)
         }
-        .onAppear { syncOverrideDraftsFromState() }
-        .onChange(of: state.localOverrides) { _, _ in syncOverrideDraftsFromState() }
+        .onAppear {
+            syncAllOverrideDraftsFromState()
+            if !availablePolicies.contains(newRulePolicy) {
+                newRulePolicy = "DIRECT"
+            }
+        }
+        .onChange(of: state.localOverrides) { oldVal, newVal in
+            syncChangedOverrideDrafts(old: oldVal, new: newVal)
+        }
+        .onChange(of: state.activeProfile.id) { _, _ in
+            if !availablePolicies.contains(newRulePolicy) {
+                newRulePolicy = "DIRECT"
+            }
+        }
         .sheet(isPresented: $showImportSheet) {
             ImportProfileSheet(
                 onImportUrl: { url, name in
@@ -289,16 +300,16 @@ struct ProfilesRulesView: View {
         let barTint: Color = ratio > 0.9 ? BrandColors.accentRed : (ratio > 0.75 ? BrandColors.accentOrange : BrandColors.accentBlue)
         return VStack(alignment: .leading, spacing: 5) {
             if usage.totalBytes > 0 {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(BrandColors.panelRecessed(scheme))
-                        Capsule()
-                            .fill(barTint)
-                            .frame(width: max(4, geo.size.width * CGFloat(ratio)))
-                    }
+                // Zero-GeometryReader progress bar to keep LazyVGrid 120fps scrolling smooth
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(BrandColors.panelRecessed(scheme))
+                    Capsule()
+                        .fill(barTint)
+                        .scaleEffect(x: max(0.015, CGFloat(ratio)), y: 1.0, anchor: .leading)
                 }
                 .frame(height: 5)
+                .clipShape(Capsule())
             }
             HStack(spacing: 8) {
                 if usage.totalBytes > 0 {
@@ -520,8 +531,8 @@ struct ProfilesRulesView: View {
                     .padding(.top, 2)
                 } else {
                     VStack(spacing: 6) {
-                        ForEach(Array(state.localOverrides.prependRules.enumerated()), id: \.offset) { idx, line in
-                            let parsed = ConfigParser.parseOverrideRules([line]).first
+                        ForEach(Array(state.localOverrides.prependRules.enumerated()), id: \.element) { idx, line in
+                            let pol = ConfigParser.parseOverrideRules([line]).first?.policy
                             HStack(spacing: 10) {
                                 Text("#\(idx + 1)")
                                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
@@ -531,7 +542,7 @@ struct ProfilesRulesView: View {
                                     .font(.system(size: 12.5, design: .monospaced))
                                     .textSelection(.enabled)
                                 Spacer()
-                                if let pol = parsed?.policy {
+                                if let pol {
                                     PolicyTag(policy: pol)
                                 }
                                 Button {
@@ -594,7 +605,17 @@ struct ProfilesRulesView: View {
                 )
             }
 
-            HStack {
+            HStack(spacing: 12) {
+                if hasUnsavedOverrideDrafts {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(BrandColors.accentOrange)
+                            .frame(width: 6.5, height: 6.5)
+                        Text("有未保存的文本更改")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(BrandColors.accentOrange)
+                    }
+                }
                 Spacer()
                 Button {
                     saveOverrideTextDrafts()
@@ -688,25 +709,47 @@ struct ProfilesRulesView: View {
         newRuleMatcher = ""
     }
 
-    private func syncOverrideDraftsFromState() {
+    private func splitDraftLines(_ s: String) -> [String] {
+        s.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    private var hasUnsavedOverrideDrafts: Bool {
+        splitDraftLines(hostsDraft) != state.localOverrides.customHosts ||
+        splitDraftLines(fakeIpDraft) != state.localOverrides.extraFakeIpFilters ||
+        splitDraftLines(routeExcludeDraft) != state.localOverrides.extraRouteExcludes ||
+        splitDraftLines(skipProxyDraft) != state.localOverrides.extraSkipProxy
+    }
+
+    private func syncAllOverrideDraftsFromState() {
         hostsDraft = state.localOverrides.customHosts.joined(separator: "\n")
         fakeIpDraft = state.localOverrides.extraFakeIpFilters.joined(separator: "\n")
         routeExcludeDraft = state.localOverrides.extraRouteExcludes.joined(separator: "\n")
         skipProxyDraft = state.localOverrides.extraSkipProxy.joined(separator: "\n")
-        overrideDraftsLoaded = true
+    }
+
+    private func syncChangedOverrideDrafts(old: LocalOverrideConfig, new: LocalOverrideConfig) {
+        if old.customHosts != new.customHosts {
+            hostsDraft = new.customHosts.joined(separator: "\n")
+        }
+        if old.extraFakeIpFilters != new.extraFakeIpFilters {
+            fakeIpDraft = new.extraFakeIpFilters.joined(separator: "\n")
+        }
+        if old.extraRouteExcludes != new.extraRouteExcludes {
+            routeExcludeDraft = new.extraRouteExcludes.joined(separator: "\n")
+        }
+        if old.extraSkipProxy != new.extraSkipProxy {
+            skipProxyDraft = new.extraSkipProxy.joined(separator: "\n")
+        }
     }
 
     private func saveOverrideTextDrafts() {
-        func splitLines(_ s: String) -> [String] {
-            s.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-        }
         var updated = state.localOverrides
-        updated.customHosts = splitLines(hostsDraft)
-        updated.extraFakeIpFilters = splitLines(fakeIpDraft)
-        updated.extraRouteExcludes = splitLines(routeExcludeDraft)
-        updated.extraSkipProxy = splitLines(skipProxyDraft)
+        updated.customHosts = splitDraftLines(hostsDraft)
+        updated.extraFakeIpFilters = splitDraftLines(fakeIpDraft)
+        updated.extraRouteExcludes = splitDraftLines(routeExcludeDraft)
+        updated.extraSkipProxy = splitDraftLines(skipProxyDraft)
         state.saveLocalOverrides(updated, toast: "本地覆写已保存并生效")
     }
 

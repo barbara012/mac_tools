@@ -92,11 +92,17 @@ public enum Formatters {
     public static func formatExpiry(_ unixSeconds: Int64?, now: Date = Date()) -> String? {
         guard let unixSeconds, unixSeconds > 0 else { return nil }
         let expDate = Date(timeIntervalSince1970: TimeInterval(unixSeconds))
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        let dateStr = df.string(from: expDate)
-        let days = Int(floor(expDate.timeIntervalSince(now) / 86400.0))
-        if days < 0 {
+        let dateStr = expDate.formatted(
+            Date.ISO8601FormatStyle(timeZone: .current)
+                .year()
+                .month()
+                .day()
+        )
+        let cal = Calendar.current
+        let startNow = cal.startOfDay(for: now)
+        let startExp = cal.startOfDay(for: expDate)
+        let days = cal.dateComponents([.day], from: startNow, to: startExp).day ?? 0
+        if expDate < now && days <= 0 {
             return "\(dateStr) · 已到期"
         } else if days == 0 {
             return "\(dateStr) · 今日到期"

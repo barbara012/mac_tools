@@ -25,6 +25,7 @@ final class AppState {
     var coreVersion: String = "v1.19"
     var helperStatus: HelperStatus = HelperStatus()
     var helperNeedsUpdate: Bool = false
+    var isUpgradingHelper: Bool = false
     var activeProxyInterfaces: [String] = []
     var activeMixedPort: Int = 6152
     var localLanIP: String?
@@ -509,6 +510,8 @@ final class AppState {
     }
 
     private func handleUnexpectedCoreExit() async {
+        // Ignore expected core shutdown triggered by launchctl bootout during helper upgrade.
+        guard !isUpgradingHelper else { return }
         stopTelemetryStreams()
         helperWatchdogTask?.cancel()
         helperWatchdogTask = nil
@@ -804,12 +807,16 @@ final class AppState {
     }
 
     func upgradeEnhancedHelper() async throws {
+        guard !isUpgradingHelper else { return }
+        isUpgradingHelper = true
+        defer { isUpgradingHelper = false }
+
         let wasRunningViaHelper = runningViaHelper && isRunning
-        if wasRunningViaHelper {
-            await stopCore()
-        }
+        // Authorize & install FIRST so cancelling Touch ID leaves the active proxy 100% untouched.
+        // Once authorized, launchctl bootout cleanly terminates the old helper + core before bootstrapping the new one.
         try await installEnhancedHelper()
         if wasRunningViaHelper {
+            runState = .stopped
             await startCore()
         }
         showToast("已同步新版增强模式内核与助手")
@@ -895,7 +902,7 @@ final class AppState {
 
     // MARK: - Persistent Local Override Layer
 
-    func saveLocalOverrides(_ updated: LocalOverrideConfig, toast: String? = "本地覆写已保存") {
+    func saveLocalOverrides(_ updated: LocalOverrideConfig, forceCoreRestart: Bool = false, toast: String? = "本地覆写已保存") {
         let cleaned = LocalOverrideConfig(
             prependRules: updated.prependRules.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
             customHosts: updated.customHosts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
@@ -919,7 +926,7 @@ final class AppState {
 
         if isRunning {
             Task {
-                if routeExcludesChanged && settings.enhancedModeEnabled {
+                if (routeExcludesChanged || forceCoreRestart) && settings.enhancedModeEnabled {
                     await startCore()
                 } else {
                     await reloadActiveProfile()
@@ -955,9 +962,10 @@ final class AppState {
         for d in devSkip where !next.extraSkipProxy.contains(where: { $0.caseInsensitiveCompare(d) == .orderedSame }) {
             next.extraSkipProxy.append(d)
         }
+        let strictRouteChanged = settings.tunStrictRoute != false
         settings.tunStrictRoute = false
         store.saveSettings(settings)
-        saveLocalOverrides(next, toast: "已应用 VPN / Docker / 内网共存预设")
+        saveLocalOverrides(next, forceCoreRestart: strictRouteChanged, toast: "已应用 VPN / Docker / 内网共存预设")
     }
 
     func setShowMenuBarSpeed(_ show: Bool) {
@@ -1011,6 +1019,7 @@ final class AppState {
 
     func terminalNoProxyValue() -> String {
         let defaults = ["localhost", "127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", ".local"]
+        let allowedChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-")
         var merged: [String] = []
         var seen = Set<String>()
         for raw in (defaults + localOverrides.extraSkipProxy) {
@@ -1019,11 +1028,17 @@ final class AppState {
                 // Convert Surge/macOS wildcard '*.corp' to curl/Go standard '.corp'
                 item = String(item.dropFirst())
             }
-            if !item.isEmpty && seen.insert(item.lowercased()).inserted {
+            // Reject entries containing quotes, spaces, semicolons, or shell metacharacters
+            guard !item.isEmpty, item.unicodeScalars.allSatisfy({ allowedChars.contains($0) }) else { continue }
+            if seen.insert(item.lowercased()).inserted {
                 merged.append(item)
             }
         }
         return merged.joined(separator: ",")
+    }
+
+    private static func shellSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     func terminalProxyCommand(fish: Bool = false, unset: Bool = false) -> String {
@@ -1034,11 +1049,11 @@ final class AppState {
             return "unset http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY"
         }
         let p = effectiveMixedPort
-        let noProxy = terminalNoProxyValue()
+        let quotedNoProxy = Self.shellSingleQuote(terminalNoProxyValue())
         if fish {
-            return "set -gx https_proxy http://127.0.0.1:\(p); set -gx http_proxy http://127.0.0.1:\(p); set -gx all_proxy socks5://127.0.0.1:\(p); set -gx no_proxy '\(noProxy)'; set -gx NO_PROXY '\(noProxy)'"
+            return "set -gx https_proxy http://127.0.0.1:\(p); set -gx http_proxy http://127.0.0.1:\(p); set -gx all_proxy socks5://127.0.0.1:\(p); set -gx no_proxy \(quotedNoProxy); set -gx NO_PROXY \(quotedNoProxy)"
         }
-        return "export https_proxy=http://127.0.0.1:\(p) http_proxy=http://127.0.0.1:\(p) all_proxy=socks5://127.0.0.1:\(p) no_proxy='\(noProxy)' NO_PROXY='\(noProxy)'"
+        return "export https_proxy=http://127.0.0.1:\(p) http_proxy=http://127.0.0.1:\(p) all_proxy=socks5://127.0.0.1:\(p) no_proxy=\(quotedNoProxy) NO_PROXY=\(quotedNoProxy)"
     }
 
     func copyTerminalProxyCommand(fish: Bool = false) {
@@ -1367,28 +1382,44 @@ final class AppState {
             defer { if !silent { isBusy = false } }
             do {
                 let (_, content, usage, usedProxy) = try await api.downloadSubscription(urlString: url, proxyPort: fallbackPort)
+                guard let idx = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+                let latest = profiles[idx]
+                let contentChanged = (content != latest.rawContent)
                 let updated = store.buildProfile(
-                    id: profile.id,
-                    name: profile.name,
+                    id: latest.id,
+                    name: latest.name,
                     rawContent: content,
-                    sourceUrl: url,
-                    subscriptionUsage: usage ?? profile.subscriptionUsage
+                    sourceUrl: latest.sourceUrl ?? url,
+                    subscriptionUsage: usage ?? latest.subscriptionUsage
                 )
-                if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
-                    profiles[idx] = updated
-                    store.saveProfiles(profiles)
-                    if settings.activeProfileId == profile.id {
-                        parsedActiveConfig = ConfigParser.parse(updated.rawContent)
-                        if isRunning { await reloadActiveProfile() } else { seedStaticGroupsFromConfig() }
-                    }
-                    if !silent {
-                        showToast("已更新 \(updated.name)（\(updated.proxyCount) 节点\(usedProxy ? " · 代理通道" : "")）")
-                    }
+                profiles[idx] = updated
+                store.saveProfiles(profiles)
+                if settings.activeProfileId == latest.id && contentChanged {
+                    parsedActiveConfig = ConfigParser.parse(updated.rawContent)
+                    if isRunning { await reloadActiveProfile() } else { seedStaticGroupsFromConfig() }
+                }
+                if !silent {
+                    showToast("已更新 \(updated.name)（\(updated.proxyCount) 节点\(usedProxy ? " · 代理通道" : "")）")
                 }
             } catch {
                 if !silent { showToast("更新失败：\(error.localizedDescription)") }
             }
         }
+    }
+
+    private static func extractManagedIntervalSec(from rawContent: String) -> Int {
+        guard let firstLine = rawContent.split(maxSplits: 1, whereSeparator: \.isNewline).first else {
+            return 86400
+        }
+        let trimmed = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("#!managed-config") else { return 86400 }
+        for tok in trimmed.split(whereSeparator: \.isWhitespace) {
+            if tok.lowercased().hasPrefix("interval="),
+               let v = Int(tok.dropFirst("interval=".count)), v > 0 {
+                return v
+            }
+        }
+        return 86400
     }
 
     private func startSubscriptionAutoUpdateLoop() {
@@ -1415,26 +1446,27 @@ final class AppState {
         let snapshot = profiles
         for profile in snapshot {
             guard let url = profile.sourceUrl, !url.isEmpty else { continue }
-            let parsed = (profile.id == activeProfile.id) ? parsedActiveConfig : ConfigParser.parse(profile.rawContent)
-            let intervalSec = max(3600, min(parsed.managedIntervalSec, defaultIntervalSec))
+            let managedSec = Self.extractManagedIntervalSec(from: profile.rawContent)
+            let intervalSec = max(3600, min(managedSec, defaultIntervalSec))
             let ageSec = (nowMs - profile.updatedAtMs) / 1000
             if ageSec >= Int64(intervalSec) {
                 let fallbackPort = isRunning ? effectiveMixedPort : nil
                 if let (_, content, usage, _) = try? await api.downloadSubscription(urlString: url, proxyPort: fallbackPort) {
+                    guard let idx = profiles.firstIndex(where: { $0.id == profile.id }) else { continue }
+                    let latest = profiles[idx]
+                    let contentChanged = (content != latest.rawContent)
                     let updated = store.buildProfile(
-                        id: profile.id,
-                        name: profile.name,
+                        id: latest.id,
+                        name: latest.name,
                         rawContent: content,
-                        sourceUrl: url,
-                        subscriptionUsage: usage ?? profile.subscriptionUsage
+                        sourceUrl: latest.sourceUrl ?? url,
+                        subscriptionUsage: usage ?? latest.subscriptionUsage
                     )
-                    if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
-                        profiles[idx] = updated
-                        store.saveProfiles(profiles)
-                        if settings.activeProfileId == profile.id {
-                            parsedActiveConfig = ConfigParser.parse(updated.rawContent)
-                            if isRunning { await reloadActiveProfile() } else { seedStaticGroupsFromConfig() }
-                        }
+                    profiles[idx] = updated
+                    store.saveProfiles(profiles)
+                    if settings.activeProfileId == latest.id && contentChanged {
+                        parsedActiveConfig = ConfigParser.parse(updated.rawContent)
+                        if isRunning { await reloadActiveProfile() } else { seedStaticGroupsFromConfig() }
                     }
                 }
             }

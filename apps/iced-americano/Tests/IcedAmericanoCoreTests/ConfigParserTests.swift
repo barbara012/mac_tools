@@ -283,3 +283,72 @@ import Testing
     #expect(usage?.expireTimestamp == 1893456000)
     #expect(abs((usage?.usedRatio ?? 0) - 0.3) < 0.001)
 }
+
+@Test func handlesRawYamlEmptyCollectionsDuplicateHostsCidrValidationAndShareUriEdgeCases() {
+    // 1. Raw YAML with `rules: []`, `hosts: {}`, and duplicate overridden host + invalid CIDR in extraRouteExcludes
+    let emptyYaml = """
+    proxies:
+      - name: HK
+        type: ss
+        server: hk.example.com
+        port: 443
+    hosts:
+      git.corp.internal: 1.2.3.4
+      keep.corp.internal: 10.0.0.2
+    rules: []
+    """
+    let ov = LocalOverrideConfig(
+        prependRules: ["DOMAIN-SUFFIX,corp.internal,DIRECT"],
+        customHosts: ["git.corp.internal = 10.0.0.9"],
+        extraRouteExcludes: ["10.200.0.1", "not-an-ip", "fd00::1/64", "bad: yaml: injection"]
+    )
+    let out = ConfigParser.toMihomoYaml(emptyYaml, options: MacRuntimeConfigOptions(
+        enhancedMode: true,
+        overrides: ov
+    ))
+    // `rules: []` must be rewritten to block sequence (never `rules: []\n  - ...`)
+    #expect(!out.contains("rules: []"))
+    #expect(out.contains("rules:\n  - \"DOMAIN-SUFFIX,corp.internal,DIRECT\""))
+    // Duplicate host key from base YAML must be stripped so override wins with zero duplicate keys
+    #expect(out.contains("\"git.corp.internal\": \"10.0.0.9\""))
+    #expect(!out.contains("1.2.3.4"))
+    #expect(out.contains("keep.corp.internal: 10.0.0.2"))
+    // CIDR sanitization: bare IP normalized to /32, valid v6 preserved, invalid strings dropped
+    #expect(out.contains("- 10.200.0.1/32"))
+    #expect(out.contains("- fd00::1/64"))
+    #expect(!out.contains("not-an-ip"))
+    #expect(!out.contains("bad: yaml: injection"))
+
+    // Also test `hosts: {}` rewriting
+    let emptyHostsYaml = "proxies: []\nhosts: {}\nrules:\n  - MATCH,DIRECT\n"
+    let outEmptyHosts = ConfigParser.toMihomoYaml(emptyHostsYaml, options: MacRuntimeConfigOptions(overrides: ov))
+    #expect(!outEmptyHosts.contains("hosts: {}"))
+    #expect(outEmptyHosts.contains("hosts:\n  \"git.corp.internal\": \"10.0.0.9\""))
+
+    // 2. IP literal & CIDR helpers
+    #expect(ConfigParser.isIPLiteral("10.0.0.5") == true)
+    #expect(ConfigParser.isIPLiteral("::1") == true)
+    #expect(ConfigParser.isIPLiteral("[2001:db8::1]") == true)
+    #expect(ConfigParser.isIPLiteral("api.openai.com") == false)
+    #expect(ConfigParser.sanitizeCidr("10.0.0.5") == "10.0.0.5/32")
+    #expect(ConfigParser.sanitizeCidr("2001:db8::1") == "2001:db8::1/128")
+    #expect(ConfigParser.sanitizeCidr("10.0.0.1/33") == nil)
+    #expect(ConfigParser.sanitizeCidr("example.com") == nil)
+
+    // 3. Share URI must not double-decode percent escapes and must not misclassify plain comments
+    let uriWithPct = "trojan://pass%25word@tr.example.com:443?sni=tr.example.com#HK%20100%25"
+    let parsedPct = ConfigParser.parseShareUriLinesIfNeeded(uriWithPct)
+    #expect(parsedPct != nil)
+    #expect(parsedPct!.contains("name: \"HK 100%\""))
+    #expect(parsedPct!.contains("password: \"pass%word\""))
+
+    let plainComment = "# See ss://docs for format\nsome random text\n"
+    #expect(ConfigParser.parseShareUriLinesIfNeeded(plainComment) == nil)
+
+    // 4. Calendar-day expiry formatter
+    let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+    let plusThreeDays = Int64(fixedNow.timeIntervalSince1970) + 3 * 86400
+    let minusOneDay = Int64(fixedNow.timeIntervalSince1970) - 86400
+    #expect(Formatters.formatExpiry(plusThreeDays, now: fixedNow)?.contains("剩 3 天") == true)
+    #expect(Formatters.formatExpiry(minusOneDay, now: fixedNow)?.contains("已到期") == true)
+}

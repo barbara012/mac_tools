@@ -41,7 +41,7 @@ struct OverviewView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(BrandColors.accentOrange)
                         Spacer()
-                        Button("立即同步") {
+                        Button(state.isUpgradingHelper ? "正在同步…" : "立即同步") {
                             Task {
                                 do {
                                     try await state.upgradeEnhancedHelper()
@@ -50,12 +50,13 @@ struct OverviewView: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(BrandColors.accentOrange, in: Capsule())
+                        .disabled(state.isUpgradingHelper)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)

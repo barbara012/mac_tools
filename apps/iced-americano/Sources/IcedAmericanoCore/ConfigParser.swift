@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 public struct MacRuntimeConfigOptions: Sendable {
@@ -612,30 +613,61 @@ public enum ConfigParser {
         }
 
         let overrideHosts = parseOverrideHosts(options.overrides.customHosts)
+        let overrideHostKeys = Set(overrideHosts.map { $0.domain.lowercased() })
         let overrideRuleLines = emitOverrideRuleLines(options.overrides) { normalizePolicyName($0) }
 
-        // Inject prepend rules right after `rules:` and custom hosts right after `hosts:`
+        // Inject prepend rules right after `rules:` (normalizing `rules: []`)
+        // and custom hosts right after `hosts:` (normalizing `hosts: {}` and removing duplicate overridden keys).
         var mergedBody: [String] = []
         var injectedRules = false
         var injectedHosts = false
+        var inHostsBlock = false
+
         for line in filtered {
-            mergedBody.append(line)
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             let isTopLevel = !line.isEmpty && !line.first!.isWhitespace && !trimmed.hasPrefix("#")
+
             if isTopLevel {
+                inHostsBlock = false
                 let key = String(line.prefix { $0 != ":" }).trimmingCharacters(in: .whitespaces).lowercased()
                 if key == "rules" && !injectedRules && !overrideRuleLines.isEmpty {
+                    let afterColon = line.firstIndex(of: ":").map { String(line[line.index(after: $0)...]).trimmingCharacters(in: .whitespaces) } ?? ""
+                    if afterColon == "[]" || afterColon == "null" || afterColon == "~" {
+                        mergedBody.append("rules:")
+                    } else {
+                        mergedBody.append(line)
+                    }
                     for r in overrideRuleLines {
                         mergedBody.append("  - \(yamlQuote(r))")
                     }
                     injectedRules = true
+                    continue
                 } else if key == "hosts" && !injectedHosts && !overrideHosts.isEmpty {
+                    let afterColon = line.firstIndex(of: ":").map { String(line[line.index(after: $0)...]).trimmingCharacters(in: .whitespaces) } ?? ""
+                    if afterColon == "{}" || afterColon == "null" || afterColon == "~" {
+                        mergedBody.append("hosts:")
+                    } else {
+                        mergedBody.append(line)
+                    }
                     for h in overrideHosts {
                         mergedBody.append("  \(yamlQuote(h.domain)): \(yamlQuote(h.value))")
                     }
                     injectedHosts = true
+                    inHostsBlock = true
+                    continue
+                }
+            } else if inHostsBlock && !trimmed.isEmpty && !trimmed.hasPrefix("#") {
+                if let colon = trimmed.firstIndex(of: ":") {
+                    let existingDomain = String(trimmed[..<colon])
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                        .lowercased()
+                    if overrideHostKeys.contains(existingDomain) {
+                        continue
+                    }
                 }
             }
+
+            mergedBody.append(line)
         }
 
         var extraHeaderBlocks: [String] = []
@@ -1010,9 +1042,7 @@ public enum ConfigParser {
                 "fe80::/10",
                 "fc00::/7"
             ]
-            let extraExcludes = options.overrides.extraRouteExcludes
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            let extraExcludes = options.overrides.extraRouteExcludes.compactMap { sanitizeCidr($0) }
             for cidr in orderedUnique(defaultExcludes + extraExcludes) {
                 lines.append("    - \(cidr)")
             }
@@ -1309,6 +1339,43 @@ public enum ConfigParser {
         return nil
     }
 
+    public static func isIPLiteral(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("[") && s.hasSuffix("]") {
+            s = String(s.dropFirst().dropLast())
+        }
+        guard !s.isEmpty else { return false }
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, s, &addr4) == 1 { return true }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, s, &addr6) == 1 { return true }
+        return false
+    }
+
+    /// Validates an IPv4/IPv6 CIDR (or bare IP, normalizing to `/32` or `/128`). Returns `nil` for invalid inputs.
+    public static func sanitizeCidr(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        var ipStr = String(parts[0]).trimmingCharacters(in: .whitespaces)
+        if ipStr.hasPrefix("[") && ipStr.hasSuffix("]") {
+            ipStr = String(ipStr.dropFirst().dropLast())
+        }
+        var addr4 = in_addr()
+        var addr6 = in6_addr()
+        let isV4 = inet_pton(AF_INET, ipStr, &addr4) == 1
+        let isV6 = !isV4 && inet_pton(AF_INET6, ipStr, &addr6) == 1
+        guard isV4 || isV6 else { return nil }
+
+        let maxPrefix = isV4 ? 32 : 128
+        if parts.count == 1 {
+            return "\(ipStr)/\(maxPrefix)"
+        }
+        guard let prefix = Int(parts[1]), (0...maxPrefix).contains(prefix) else { return nil }
+        return "\(ipStr)/\(prefix)"
+    }
+
     private static func normalizeCidr(_ value: String, isV6: Bool) -> String {
         let v = value.trimmingCharacters(in: .whitespaces)
         if v.contains("/") { return v }
@@ -1495,8 +1562,8 @@ public enum ConfigParser {
 
     private static let shareSchemes = ["vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://"]
 
-    /// Converts single or multiple share URIs (or a Base64-encoded list of them) into a valid Surge `.conf`
-    /// profile ready for mihomo conversion. Returns `nil` if input is already `.conf` / YAML or not share URIs.
+    /// Converts single or multiple share URIs (or a Base64-encoded list of them) into a valid Clash/mihomo YAML
+    /// profile ready for mihomo. Returns `nil` if input is already `.conf` / YAML or not share URIs.
     public static func parseShareUriLinesIfNeeded(_ rawContent: String) -> String? {
         let trimmed = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -1507,9 +1574,9 @@ public enum ConfigParser {
         }
 
         let candidateText: String
-        if containsShareScheme(trimmed) {
+        if hasShareSchemeLine(trimmed) {
             candidateText = trimmed
-        } else if let decoded = decodeBase64Flexible(trimmed), containsShareScheme(decoded) {
+        } else if let decoded = decodeBase64Flexible(trimmed), hasShareSchemeLine(decoded) {
             candidateText = decoded
         } else {
             return nil
@@ -1519,7 +1586,7 @@ public enum ConfigParser {
         var usedNames = Set<String>()
         for rawLine in candidateText.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, containsShareScheme(line) else { continue }
+            guard !line.isEmpty, lineStartsWithShareScheme(line) else { continue }
             if var proxy = parseSingleShareUri(line) {
                 var name = proxy.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if name.isEmpty { name = "\(proxy.type.uppercased())-\(proxy.server)" }
@@ -1591,9 +1658,13 @@ public enum ConfigParser {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    private static func containsShareScheme(_ text: String) -> Bool {
-        let low = text.lowercased()
-        return shareSchemes.contains { low.contains($0) }
+    private static func lineStartsWithShareScheme(_ line: String) -> Bool {
+        let low = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return shareSchemes.contains { low.hasPrefix($0) }
+    }
+
+    private static func hasShareSchemeLine(_ text: String) -> Bool {
+        text.components(separatedBy: .newlines).contains { lineStartsWithShareScheme($0) }
     }
 
     private static func decodeBase64Flexible(_ raw: String) -> String? {
@@ -1623,13 +1694,14 @@ public enum ConfigParser {
               let host = comps.host, !host.isEmpty,
               let port = comps.port, (1...65535).contains(port) else { return nil }
 
-        let name = (comps.fragment?.removingPercentEncoding ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // URLComponents already percent-decodes fragment, user, password, and queryItems once.
+        let name = (comps.fragment ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var q: [String: String] = [:]
         for item in comps.queryItems ?? [] {
             if let v = item.value { q[item.name.lowercased()] = v }
         }
-        let user = (comps.user ?? "").removingPercentEncoding ?? (comps.user ?? "")
-        let pass = (comps.password ?? "").removingPercentEncoding ?? (comps.password ?? "")
+        let user = comps.user ?? ""
+        let pass = comps.password ?? ""
         let insecure = (q["insecure"] == "1" || q["allowinsecure"] == "1" || q["allowinsecure"]?.lowercased() == "true")
 
         switch scheme {
