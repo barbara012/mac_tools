@@ -12,7 +12,7 @@
 
 ---
 
-## 🤖 给同事的 AI Agent 一键安装指令
+## 🤖 AI Agent 一键安装
 
 直接把下面这句话发给你的 AI 工具（Antigravity / Claude Code / Cursor / Codex 等）即可自动列出或安装，并解除 macOS 隔离限制：
 

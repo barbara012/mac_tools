@@ -5,7 +5,7 @@ This repository is a pluggable monorepo of native Apple Silicon (`arm64`) macOS 
 
 ---
 
-## Part 1 — Installing Tools (For Colleagues' AI Agents)
+## Part 1 — Installing Tools (For AI Agents)
 
 1. **Check architecture & macOS version**:
    ```bash

@@ -289,7 +289,7 @@ done
 NOTES="$OUT_DIR/RELEASE_NOTES.md"
 {
     cat <<EOF
-## 🚀 一键安装（推荐给同事或直接丢给 AI Agent）
+## 🚀 一键安装（终端或 AI Agent）
 
 \`\`\`bash
 # 查看当前工具箱全部应用及安装状态
