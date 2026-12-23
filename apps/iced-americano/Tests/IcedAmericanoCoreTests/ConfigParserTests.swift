@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+@testable import IcedAmericanoCore
+
+@Test func parsesConfAndGeneratesMacTunYaml() {
+    let sample = """
+    #!MANAGED-CONFIG https://example.com/sub.conf interval=3600
+    [General]
+    loglevel = notify
+    dns-server = 223.5.5.5, 192.168.1.1, 8.8.8.8
+    skip-proxy = 127.0.0.1, 192.168.0.0/16
+
+    [Proxy]
+    HK-01 = ss, hk.example.com, 443, encrypt-method=aes-256-gcm, password=secret, udp-relay=true
+    JP-Snell = snell, jp.example.com, 443, psk=mypsk, version=4
+
+    [Proxy Group]
+    Proxies = select, HK-01, JP-Snell, DIRECT
+    Auto = url-test, HK-01, JP-Snell, url=http://www.gstatic.com/generate_204, interval=300
+
+    [Rule]
+    DOMAIN-WILDCARD, *.openai.com, Proxies
+    AND, ((PROTOCOL,UDP),(DEST-PORT,443)), REJECT
+    RULE-SET, LAN, DIRECT
+    FINAL, Proxies
+
+    [Host]
+    local.dev = 127.0.0.1
+    """
+
+    let parsed = ConfigParser.parse(sample)
+    #expect(parsed.managedConfigUrl == "https://example.com/sub.conf")
+    #expect(parsed.proxies.count == 2)
+    #expect(parsed.proxyGroups.count == 2)
+    #expect(parsed.hosts.count == 1)
+
+    let yaml = ConfigParser.toMihomoYaml(sample, options: MacRuntimeConfigOptions(
+        outboundMode: .rule,
+        enhancedMode: true,
+        mixedPort: 6152,
+        allowLan: false,
+        ipv6Enabled: false,
+        fakeIpEnabled: true
+    ))
+
+    #expect(yaml.contains("mixed-port: 6152"))
+    #expect(yaml.contains("find-process-mode: off"))
+    #expect(yaml.contains("tcp-concurrent: true"))
+    #expect(yaml.contains("stack: system"))
+    #expect(yaml.contains("enhanced-mode: fake-ip"))
+    #expect(yaml.contains("store-selected: true"))
+    #expect(yaml.contains("100.64.0.0/10"))
+    #expect(!yaml.contains("192.168.1.1"))
+    #expect(yaml.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
+
+    // Verify processMatchEnabled explicitly switches find-process-mode to strict
+    let yamlWithProc = ConfigParser.toMihomoYaml(sample, options: MacRuntimeConfigOptions(processMatchEnabled: true))
+    #expect(yamlWithProc.contains("find-process-mode: strict"))
+
+    let matched = ConfigParser.matchDomainRule(rules: parsed.rules, input: "https://api.openai.com/v1")
+    #expect(matched?.policy == "Proxies")
+    let miss = ConfigParser.matchDomainRule(rules: parsed.rules, input: "https://notopenai.com")
+    #expect(miss?.type == "MATCH")
+}
+
+@Test func handlesClashYamlDuplicateKeysSS2022AndEdgeCases() {
+    let rawYaml = """
+    ---
+    log-level: debug
+    geodata-mode: true
+    sniffer:
+      enable: false
+    profile:
+      store-selected: false
+    proxies:
+      - name: HK-1
+        type: ss
+        server: hk.example.com
+        port: 443
+      - name: JP-1
+        type: trojan
+        server: jp.example.com
+        port: 443
+    proxy-groups:
+      - name: MainProxy
+        type: select
+        proxies:
+          - HK-1
+          - JP-1
+          - DIRECT
+    rules:
+      - DOMAIN-SUFFIX,example.com,MainProxy
+      - MATCH,DIRECT
+    ...
+    """
+    let parsed = ConfigParser.parse(rawYaml)
+    #expect(parsed.isRawYaml == true)
+    #expect(parsed.proxies.count == 2)
+    #expect(parsed.proxyGroups.count == 1)
+    #expect(parsed.proxyGroups.first?.name == "MainProxy")
+
+    let converted = ConfigParser.toMihomoYaml(rawYaml, options: MacRuntimeConfigOptions(mixedPort: 6152))
+    // Must not contain duplicate top-level log-level / sniffer / geodata-mode / profile or stray --- markers
+    #expect(converted.components(separatedBy: "\nlog-level:").count == 2)
+    #expect(converted.components(separatedBy: "\nsniffer:").count == 2)
+    #expect(converted.components(separatedBy: "\nprofile:").count == 2)
+    #expect(!converted.contains("\n---\n"))
+
+    // SS-2022 Base64 password containing '=' padding + group member name containing '=' + RULE-SET no-resolve
+    let ssConf = """
+    [Proxy]
+    HK 01 | 倍率=1.5x = ss, hk.example.com, 443, 2022-blake3-aes-128-gcm, aBcDeFgHiJkLmNoPqRsTuV==, udp-relay=true
+    [Proxy Group]
+    All = select, HK 01 | 倍率=1.5x, include-all-proxies=1, DIRECT
+    [Rule]
+    RULE-SET, https://example.com/cn-ip.list, DIRECT, no-resolve
+    AND, ((PROTOCOL,UDP),(DEST-PORT,443)), REJECT, no-resolve
+    FINAL, All
+    """
+    let ssYaml = ConfigParser.toMihomoYaml(ssConf, options: MacRuntimeConfigOptions())
+    #expect(ssYaml.contains("cipher: \"2022-blake3-aes-128-gcm\""))
+    #expect(ssYaml.contains("password: \"aBcDeFgHiJkLmNoPqRsTuV==\""))
+    #expect(ssYaml.contains("HK 01 | 倍率=1.5x"))
+    #expect(ssYaml.contains(",DIRECT,no-resolve"))
+    #expect(ssYaml.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
+}
+
+@Test func persistsSelectedPoliciesAcrossRestartsAndDecodesPartialSettings() throws {
+    let tmpBase = FileManager.default.temporaryDirectory.appendingPathComponent("IcedAmericanoTest-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpBase) }
+
+    // Simulate Session 1 saving choices for two separate profiles
+    let store1 = ProfileStore(baseDir: tmpBase)
+    store1.saveSelectedPolicy(profileId: "prof-a", groupName: "Proxies", proxyName: "JP")
+    store1.saveSelectedPolicy(profileId: "prof-a", groupName: "Apple/iCloud", proxyName: "DIRECT")
+    store1.saveSelectedPolicy(profileId: "prof-b", groupName: "Proxies", proxyName: "US")
+
+    // Simulate cold relaunch with a fresh ProfileStore instance
+    let store2 = ProfileStore(baseDir: tmpBase)
+    let loadedA = store2.loadSelectedPolicies(for: "prof-a")
+    let loadedB = store2.loadSelectedPolicies(for: "prof-b")
+    #expect(loadedA["Proxies"] == "JP")
+    #expect(loadedA["Apple/iCloud"] == "DIRECT")
+    #expect(loadedB["Proxies"] == "US")
+
+    // Deleting prof-a cleans up only prof-a
+    store2.removeSelectedPolicies(for: "prof-a")
+    #expect(store2.loadSelectedPolicies(for: "prof-a").isEmpty)
+    #expect(store2.loadSelectedPolicies(for: "prof-b")["Proxies"] == "US")
+
+    // Forward/backward-compatible AppSettings decoding from partial legacy JSON
+    let partialJson = Data(#"{"activeProfileId":"flower-1","outboundMode":"GLOBAL"}"#.utf8)
+    let decoded = try JSONDecoder().decode(AppSettings.self, from: partialJson)
+    #expect(decoded.activeProfileId == "flower-1")
+    #expect(decoded.outboundMode == .global)
+    #expect(decoded.mixedPort == 6152)
+    #expect(decoded.systemProxyEnabled == true)
+}

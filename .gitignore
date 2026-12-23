@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+
+# Build & Release outputs
+build/
+dist/
+release-dist/
+*.dmg
+*.zip
+*.icns
+
+# Go
+*.test
+*.out
