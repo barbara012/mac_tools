@@ -410,7 +410,7 @@ struct ActivityView: View {
                 .padding(.vertical, 6.5)
                 .background(tint.opacity(0.14), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
     }
 
     private func inspectorField(_ title: String, _ value: String, mono: Bool = false) -> some View {

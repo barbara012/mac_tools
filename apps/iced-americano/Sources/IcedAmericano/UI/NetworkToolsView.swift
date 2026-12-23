@@ -443,7 +443,7 @@ struct NetworkToolsView: View {
 
             Divider().opacity(0.35)
 
-            HStack(spacing: 18) {
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 12) {
                 Toggle("菜单栏显示实时网速", isOn: Binding(get: { state.settings.showMenuBarSpeed }, set: { state.setShowMenuBarSpeed($0) }))
                     .toggleStyle(.switch)
                 Toggle("登录 macOS 时自启动", isOn: Binding(get: { state.settings.launchAtLogin }, set: { state.setLaunchAtLogin($0) }))
@@ -452,7 +452,6 @@ struct NetworkToolsView: View {
                     .toggleStyle(.switch)
                 Toggle("托管订阅自动更新", isOn: Binding(get: { state.settings.autoUpdateSubscriptions }, set: { state.setAutoUpdateSubscriptions($0) }))
                     .toggleStyle(.switch)
-                Spacer()
             }
 
             Divider().opacity(0.35)
