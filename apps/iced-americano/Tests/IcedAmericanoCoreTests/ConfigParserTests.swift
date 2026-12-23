@@ -155,4 +155,131 @@ import Testing
     #expect(decoded.outboundMode == .global)
     #expect(decoded.mixedPort == 6152)
     #expect(decoded.systemProxyEnabled == true)
+    #expect(decoded.tunStrictRoute == false)
+    #expect(decoded.autoUpdateSubscriptions == true)
+
+    // Persistent LocalOverrideConfig round-trip
+    let ov = LocalOverrideConfig(
+        prependRules: ["DOMAIN-SUFFIX,corp.internal,DIRECT", "PROCESS-NAME,Docker,DIRECT"],
+        customHosts: ["git.corp.internal = 10.0.1.8"],
+        extraSkipProxy: ["*.corp.internal"],
+        extraFakeIpFilters: ["*.corp.internal"],
+        extraRouteExcludes: ["10.200.0.0/16"]
+    )
+    store1.saveLocalOverrides(ov)
+    #expect(store2.loadLocalOverrides() == ov)
+}
+
+@Test func injectsLocalOverridesIntoConfAndRawYamlAndRespectsTunStrictRoute() {
+    let overrides = LocalOverrideConfig(
+        prependRules: [
+            "DOMAIN-SUFFIX,corp.internal,DIRECT",
+            "PROCESS-NAME,kubectl,DIRECT"
+        ],
+        customHosts: ["git.corp.internal = 10.0.0.9"],
+        extraSkipProxy: ["*.corp.internal"],
+        extraFakeIpFilters: ["*.corp.internal", "host.docker.internal"],
+        extraRouteExcludes: ["10.200.0.0/16"]
+    )
+
+    // 1. Surge .conf path
+    let conf = """
+    [Proxy]
+    HK = ss, hk.example.com, 443, encrypt-method=aes-256-gcm, password=secret
+    [Proxy Group]
+    Proxy = select, HK, DIRECT
+    [Rule]
+    DOMAIN-SUFFIX,openai.com,Proxy
+    FINAL,Proxy
+    """
+    let confYaml = ConfigParser.toMihomoYaml(conf, options: MacRuntimeConfigOptions(
+        enhancedMode: true,
+        processMatchEnabled: true,
+        tunStrictRoute: false,
+        overrides: overrides
+    ))
+    #expect(confYaml.contains("strict-route: false"))
+    #expect(confYaml.contains("- 10.200.0.0/16"))
+    #expect(confYaml.contains("\"*.corp.internal\""))
+    #expect(confYaml.contains("\"host.docker.internal\""))
+    #expect(confYaml.contains("\"git.corp.internal\": \"10.0.0.9\""))
+    // Override rule must appear BEFORE profile rule
+    let idxOverride = confYaml.range(of: "DOMAIN-SUFFIX,corp.internal,DIRECT")?.lowerBound
+    let idxBase = confYaml.range(of: "DOMAIN-SUFFIX,openai.com,Proxy")?.lowerBound
+    #expect(idxOverride != nil && idxBase != nil && idxOverride! < idxBase!)
+
+    // 2. Clash raw YAML path
+    let rawYaml = """
+    proxies:
+      - name: HK
+        type: ss
+        server: hk.example.com
+        port: 443
+    proxy-groups:
+      - name: Proxy
+        type: select
+        proxies: [HK, DIRECT]
+    rules:
+      - DOMAIN-SUFFIX,openai.com,Proxy
+      - MATCH,Proxy
+    """
+    let mergedRaw = ConfigParser.toMihomoYaml(rawYaml, options: MacRuntimeConfigOptions(
+        enhancedMode: true,
+        tunStrictRoute: true,
+        overrides: overrides
+    ))
+    #expect(mergedRaw.contains("strict-route: true"))
+    #expect(mergedRaw.contains("\"git.corp.internal\": \"10.0.0.9\""))
+    let rOv = mergedRaw.range(of: "DOMAIN-SUFFIX,corp.internal,DIRECT")?.lowerBound
+    let rBase = mergedRaw.range(of: "DOMAIN-SUFFIX,openai.com,Proxy")?.lowerBound
+    #expect(rOv != nil && rBase != nil && rOv! < rBase!)
+}
+
+@Test func convertsVlessRealityDialerProxyShareUrisAndSubscriptionUserinfo() {
+    // 1. VLESS Reality + dialer-proxy (chained proxy) in Surge .conf
+    let conf = """
+    [Proxy]
+    Jump-HK = ss, hk.example.com, 443, encrypt-method=aes-256-gcm, password=secret
+    Static-US = vless, us.example.com, 443, uuid=11111111-2222-3333-4444-555555555555, tls=true, sni=www.microsoft.com, flow=xtls-rprx-vision, reality-public-key=PUBKEY123, reality-short-id=abcd, client-fingerprint=chrome, underlying-proxy=Jump-HK
+    [Proxy Group]
+    Proxy = select, Static-US, Jump-HK, DIRECT
+    [Rule]
+    FINAL, Proxy
+    """
+    let yaml = ConfigParser.toMihomoYaml(conf, options: MacRuntimeConfigOptions())
+    #expect(yaml.contains("type: vless"))
+    #expect(yaml.contains("client-fingerprint: \"chrome\""))
+    #expect(yaml.contains("reality-opts:"))
+    #expect(yaml.contains("public-key: \"PUBKEY123\""))
+    #expect(yaml.contains("short-id: \"abcd\""))
+    #expect(yaml.contains("dialer-proxy: \"Jump-HK\""))
+
+    // 2. Single-node share URIs & Base64 subscription conversion
+    let uris = """
+    vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?security=reality&sni=www.apple.com&fp=chrome&pbk=MYPUBKEY&sid=01ab&flow=xtls-rprx-vision#US-Reality
+    hy2://mysecret@hy.example.com:8443?sni=hy.example.com&obfs=salamander&obfs-password=obfspw#JP-Hy2
+    ss://YWVzLTI1Ni1nY206cGFzcw==@ss.example.com:8388#SG-SS
+    """
+    let converted = ConfigParser.parseShareUriLinesIfNeeded(uris)
+    #expect(converted != nil)
+    #expect(converted!.contains("name: \"US-Reality\""))
+    #expect(converted!.contains("public-key: \"MYPUBKEY\""))
+    #expect(converted!.contains("name: \"JP-Hy2\""))
+    #expect(converted!.contains("type: hysteria2"))
+    #expect(converted!.contains("name: \"SG-SS\""))
+    #expect(converted!.contains("cipher: \"aes-256-gcm\""))
+
+    // Base64-encoded share URI subscription
+    let b64 = Data(uris.utf8).base64EncodedString()
+    let fromB64 = ConfigParser.parseShareUriLinesIfNeeded(b64)
+    #expect(fromB64 != nil)
+    #expect(fromB64!.contains("US-Reality"))
+
+    // 3. Subscription-Userinfo header parsing
+    let usage = ConfigParser.parseSubscriptionUserinfo("upload=1073741824; download=2147483648; total=10737418240; expire=1893456000")
+    #expect(usage != nil)
+    #expect(usage?.usedBytes == 3221225472)
+    #expect(usage?.totalBytes == 10737418240)
+    #expect(usage?.expireTimestamp == 1893456000)
+    #expect(abs((usage?.usedRatio ?? 0) - 0.3) < 0.001)
 }

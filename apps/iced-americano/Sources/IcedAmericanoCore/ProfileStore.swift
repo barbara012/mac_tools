@@ -6,6 +6,7 @@ public final class ProfileStore: @unchecked Sendable {
     private let profilesURL: URL
     private let settingsURL: URL
     private let selectedPoliciesURL: URL
+    private let localOverridesURL: URL
     private let lock = NSLock()
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -21,6 +22,7 @@ public final class ProfileStore: @unchecked Sendable {
         self.profilesURL = supportDir.appendingPathComponent("profiles.json")
         self.settingsURL = supportDir.appendingPathComponent("settings.json")
         self.selectedPoliciesURL = supportDir.appendingPathComponent("selected_policies.json")
+        self.localOverridesURL = supportDir.appendingPathComponent("local_overrides.json")
         let fm = FileManager.default
         try? fm.createDirectory(at: supportDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? fm.createDirectory(at: coreHomeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -65,6 +67,24 @@ public final class ProfileStore: @unchecked Sendable {
         defer { lock.unlock() }
         if let data = try? encoder.encode(settings) {
             try? writePrivateFile(data, to: settingsURL)
+        }
+    }
+
+    public func loadLocalOverrides() -> LocalOverrideConfig {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: localOverridesURL),
+              let decoded = try? decoder.decode(LocalOverrideConfig.self, from: data) else {
+            return LocalOverrideConfig()
+        }
+        return decoded
+    }
+
+    public func saveLocalOverrides(_ overrides: LocalOverrideConfig) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let data = try? encoder.encode(overrides) {
+            try? writePrivateFile(data, to: localOverridesURL)
         }
     }
 
@@ -145,7 +165,14 @@ public final class ProfileStore: @unchecked Sendable {
         }
     }
 
-    public func buildProfile(id: String, name: String, rawContent: String, sourceUrl: String?, preParsed: ParsedConfig? = nil) -> ConfigProfile {
+    public func buildProfile(
+        id: String,
+        name: String,
+        rawContent: String,
+        sourceUrl: String?,
+        preParsed: ParsedConfig? = nil,
+        subscriptionUsage: SubscriptionUsage? = nil
+    ) -> ConfigProfile {
         let parsed = preParsed ?? ConfigParser.parse(rawContent)
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return ConfigProfile(
@@ -157,7 +184,8 @@ public final class ProfileStore: @unchecked Sendable {
             proxyCount: parsed.proxies.count,
             groupCount: parsed.proxyGroups.count,
             ruleCount: parsed.rules.count,
-            isYaml: parsed.isRawYaml
+            isYaml: parsed.isRawYaml,
+            subscriptionUsage: subscriptionUsage
         )
     }
 

@@ -33,6 +33,35 @@ struct OverviewView: View {
                     .background(BrandColors.accentRed.opacity(0.14), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
 
+                if state.helperStatus.installed && state.helperNeedsUpdate {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .foregroundStyle(BrandColors.accentOrange)
+                        Text("检测到新版增强模式内核 / 助手组件，点击一键同步升级")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(BrandColors.accentOrange)
+                        Spacer()
+                        Button("立即同步") {
+                            Task {
+                                do {
+                                    try await state.upgradeEnhancedHelper()
+                                } catch {
+                                    state.showToast(error.localizedDescription)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(BrandColors.accentOrange, in: Capsule())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(BrandColors.accentOrange.opacity(0.14), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+
                 // 1. Centerpiece Living Telemetry Horizon
                 telemetryHorizonStage
 

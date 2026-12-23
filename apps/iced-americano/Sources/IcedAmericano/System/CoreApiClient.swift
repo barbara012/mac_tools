@@ -224,21 +224,55 @@ final class CoreApiClient: @unchecked Sendable {
         }
     }
 
-    func downloadSubscription(urlString: String) async throws -> (suggestedName: String?, content: String) {
+    func downloadSubscription(
+        urlString: String,
+        proxyPort: Int? = nil
+    ) async throws -> (suggestedName: String?, content: String, usage: SubscriptionUsage?, usedProxyFallback: Bool) {
         guard let url = URL(string: urlString) else { throw URLError(.badURL) }
+
+        do {
+            let res = try await performSubscriptionFetch(url: url, session: externalSession)
+            return (res.suggestedName, res.content, res.usage, false)
+        } catch let directError {
+            guard let proxyPort else { throw directError }
+            let proxyCfg = URLSessionConfiguration.ephemeral
+            proxyCfg.timeoutIntervalForRequest = 18
+            proxyCfg.timeoutIntervalForResource = 30
+            proxyCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            proxyCfg.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: proxyPort,
+                kCFNetworkProxiesHTTPSEnable as String: true,
+                kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPSPort as String: proxyPort
+            ]
+            let proxySession = URLSession(configuration: proxyCfg)
+            defer { proxySession.invalidateAndCancel() }
+            let res = try await performSubscriptionFetch(url: url, session: proxySession)
+            return (res.suggestedName, res.content, res.usage, true)
+        }
+    }
+
+    private func performSubscriptionFetch(
+        url: URL,
+        session fetchSession: URLSession
+    ) async throws -> (suggestedName: String?, content: String, usage: SubscriptionUsage?) {
         var req = URLRequest(url: url, timeoutInterval: 20)
         // Standard compatible UA so subscription providers deliver .conf format cleanly
-        req.setValue("Surge/6.0 IcedAmericano/1.0", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await externalSession.data(for: req)
+        req.setValue("Surge/6.0 IcedAmericano/1.1", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await fetchSession.data(for: req)
         guard data.count <= 16 * 1024 * 1024 else {
             throw NSError(domain: "Subscription", code: 413, userInfo: [NSLocalizedDescriptionKey: "订阅文件超过 16 MB 限制"])
         }
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        guard let content = String(data: data, encoding: .utf8), !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let rawText = String(data: data, encoding: .utf8), !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw URLError(.cannotDecodeContentData)
         }
+
+        let normalized = ConfigParser.parseShareUriLinesIfNeeded(rawText) ?? rawText
 
         var suggested: String?
         if let disp = http.value(forHTTPHeaderField: "Content-Disposition") {
@@ -250,7 +284,11 @@ final class CoreApiClient: @unchecked Sendable {
                 suggested = raw
             }
         }
-        return (suggested, content)
+
+        let userInfoHeader = http.value(forHTTPHeaderField: "Subscription-Userinfo")
+            ?? http.value(forHTTPHeaderField: "subscription-userinfo")
+        let usage = ConfigParser.parseSubscriptionUserinfo(userInfoHeader)
+        return (suggested, normalized, usage)
     }
 
     func runDiagnostics(proxyPort: Int?) async -> DiagnosticResult {

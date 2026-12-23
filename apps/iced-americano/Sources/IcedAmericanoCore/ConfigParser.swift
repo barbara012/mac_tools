@@ -10,6 +10,8 @@ public struct MacRuntimeConfigOptions: Sendable {
     public var fakeIpEnabled: Bool
     public var dnsPort: Int
     public var processMatchEnabled: Bool
+    public var tunStrictRoute: Bool
+    public var overrides: LocalOverrideConfig
 
     public init(
         outboundMode: OutboundMode = .rule,
@@ -19,7 +21,9 @@ public struct MacRuntimeConfigOptions: Sendable {
         ipv6Enabled: Bool = false,
         fakeIpEnabled: Bool = true,
         dnsPort: Int = 1053,
-        processMatchEnabled: Bool = false
+        processMatchEnabled: Bool = false,
+        tunStrictRoute: Bool = false,
+        overrides: LocalOverrideConfig = LocalOverrideConfig()
     ) {
         self.outboundMode = outboundMode
         self.enhancedMode = enhancedMode
@@ -29,6 +33,8 @@ public struct MacRuntimeConfigOptions: Sendable {
         self.fakeIpEnabled = fakeIpEnabled
         self.dnsPort = dnsPort
         self.processMatchEnabled = processMatchEnabled
+        self.tunStrictRoute = tunStrictRoute
+        self.overrides = overrides
     }
 }
 
@@ -348,8 +354,10 @@ public enum ConfigParser {
             "encrypt-method", "password", "username", "obfs", "obfs-host", "obfs-uri",
             "udp-relay", "tfo", "tls", "sni", "skip-cert-verify", "ws", "ws-path", "ws-headers",
             "vmess-aead", "psk", "version", "reuse", "flow", "reality-public-key", "reality-short-id",
+            "client-fingerprint", "fingerprint", "grpc-service-name", "alpn",
             "download-bandwidth", "obfs-password", "port-hopping", "token", "uuid", "section-name",
-            "underlying-proxy", "interface", "ip-version", "test-url", "block-quic", "ecn", "shadow-tls-password", "shadow-tls-sni", "shadow-tls-version"
+            "underlying-proxy", "dialer-proxy", "interface", "ip-version", "test-url", "block-quic", "ecn",
+            "shadow-tls-password", "shadow-tls-sni", "shadow-tls-version"
         ]
         func isNamedProxyOption(_ token: String) -> Bool {
             guard let eq = token.firstIndex(of: "=") else { return false }
@@ -512,17 +520,82 @@ public enum ConfigParser {
         return buildMihomoYaml(parsed: parsed, options: options)
     }
 
+    public static func parseOverrideRules(_ rawLines: [String]) -> [ParsedRule] {
+        var out: [ParsedRule] = []
+        var idx = -1
+        for raw in rawLines {
+            let trimmed = stripInlineComment(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix(";") || trimmed.hasPrefix("//") {
+                continue
+            }
+            if var r = parseRuleLine(trimmed) {
+                r.index = idx
+                idx -= 1
+                out.append(r)
+            }
+        }
+        return out
+    }
+
+    public static func parseOverrideHosts(_ rawLines: [String]) -> [ParsedHost] {
+        var out: [ParsedHost] = []
+        for raw in rawLines {
+            let trimmed = stripInlineComment(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix(";") || trimmed.hasPrefix("//") {
+                continue
+            }
+            if let eqIdx = trimmed.firstIndex(of: "=") {
+                let domain = String(trimmed[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+                let value = String(trimmed[trimmed.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces)
+                if !domain.isEmpty && !value.isEmpty {
+                    out.append(ParsedHost(domain: domain, value: value))
+                }
+            } else if let colonIdx = trimmed.firstIndex(of: ":") {
+                let domain = String(trimmed[..<colonIdx]).trimmingCharacters(in: .whitespaces)
+                let value = String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                if !domain.isEmpty && !value.isEmpty {
+                    out.append(ParsedHost(domain: domain, value: value))
+                }
+            }
+        }
+        return out
+    }
+
+    private static func emitOverrideRuleLines(_ overrides: LocalOverrideConfig, resolvePolicy: (String) -> String) -> [String] {
+        var emitted: [String] = []
+        for rule in parseOverrideRules(overrides.prependRules) {
+            let policy = resolvePolicy(rule.policy)
+            switch rule.type {
+            case "MATCH", "FINAL":
+                emitted.append("MATCH,\(policy)")
+            case "AND", "OR", "NOT":
+                if let expr = translateLogicalExpression(rule.matcher) {
+                    emitted.append("\(rule.type),\(expr),\(policy)")
+                }
+            default:
+                if let (t, p) = translateLeafRule(rule.type, rule.matcher) {
+                    let supportsNoResolve = ["IP-CIDR", "IP-CIDR6", "GEOIP"].contains(t)
+                    let suffix = (rule.noResolve && supportsNoResolve) ? ",no-resolve" : ""
+                    emitted.append("\(t),\(p),\(policy)\(suffix)")
+                }
+            }
+        }
+        return emitted
+    }
+
     private static func injectRuntimeIntoRawYaml(_ rawYaml: String, options: MacRuntimeConfigOptions) -> String {
         var controlled: Set<String> = [
             "mode", "tun", "external-controller", "secret", "find-process-mode",
             "allow-lan", "mixed-port", "port", "socks-port", "ipv6", "bind-address",
             "profile", "log-level", "unified-delay", "tcp-concurrent", "geodata-mode", "sniffer"
         ]
-        if options.enhancedMode {
+        if options.enhancedMode || !options.overrides.extraFakeIpFilters.isEmpty {
             controlled.insert("dns")
         }
         var filtered: [String] = []
         var skipping = false
+        var hasTopLevelHosts = false
+        var hasTopLevelRules = false
         for line in rawYaml.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed == "---" || trimmed == "..." { continue }
@@ -530,22 +603,69 @@ public enum ConfigParser {
             if isTopLevel {
                 let key = String(line.prefix { $0 != ":" }).trimmingCharacters(in: .whitespaces).lowercased()
                 skipping = controlled.contains(key)
+                if !skipping && key == "hosts" { hasTopLevelHosts = true }
+                if !skipping && key == "rules" { hasTopLevelRules = true }
             }
             if !skipping {
                 filtered.append(line)
             }
         }
-        let hasDns = !options.enhancedMode && rawYaml.range(of: #"(?m)^dns:"#, options: .regularExpression) != nil
+
+        let overrideHosts = parseOverrideHosts(options.overrides.customHosts)
+        let overrideRuleLines = emitOverrideRuleLines(options.overrides) { normalizePolicyName($0) }
+
+        // Inject prepend rules right after `rules:` and custom hosts right after `hosts:`
+        var mergedBody: [String] = []
+        var injectedRules = false
+        var injectedHosts = false
+        for line in filtered {
+            mergedBody.append(line)
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isTopLevel = !line.isEmpty && !line.first!.isWhitespace && !trimmed.hasPrefix("#")
+            if isTopLevel {
+                let key = String(line.prefix { $0 != ":" }).trimmingCharacters(in: .whitespaces).lowercased()
+                if key == "rules" && !injectedRules && !overrideRuleLines.isEmpty {
+                    for r in overrideRuleLines {
+                        mergedBody.append("  - \(yamlQuote(r))")
+                    }
+                    injectedRules = true
+                } else if key == "hosts" && !injectedHosts && !overrideHosts.isEmpty {
+                    for h in overrideHosts {
+                        mergedBody.append("  \(yamlQuote(h.domain)): \(yamlQuote(h.value))")
+                    }
+                    injectedHosts = true
+                }
+            }
+        }
+
+        var extraHeaderBlocks: [String] = []
+        if !hasTopLevelHosts && !overrideHosts.isEmpty {
+            extraHeaderBlocks.append("hosts:")
+            for h in overrideHosts {
+                extraHeaderBlocks.append("  \(yamlQuote(h.domain)): \(yamlQuote(h.value))")
+            }
+            extraHeaderBlocks.append("")
+        }
+        if !hasTopLevelRules && !overrideRuleLines.isEmpty {
+            mergedBody.append("rules:")
+            for r in overrideRuleLines {
+                mergedBody.append("  - \(yamlQuote(r))")
+            }
+            mergedBody.append("  - \"MATCH,DIRECT\"")
+        }
+
+        let hasDns = !controlled.contains("dns") && rawYaml.range(of: #"(?m)^dns:"#, options: .regularExpression) != nil
         let header = buildRuntimeHeaderYaml(
             logLevel: "info",
             options: options,
             dnsServers: ["223.5.5.5", "119.29.29.29", "8.8.8.8"],
             encryptedDns: [],
-            fakeIpFilters: [],
+            fakeIpFilters: options.overrides.extraFakeIpFilters,
             includeDns: !hasDns,
             enableProcessMatch: options.processMatchEnabled
         )
-        return header + "\n" + filtered.joined(separator: "\n")
+        let extraPrefix = extraHeaderBlocks.isEmpty ? "" : extraHeaderBlocks.joined(separator: "\n") + "\n"
+        return header + "\n" + extraPrefix + mergedBody.joined(separator: "\n")
     }
 
     private static func buildMihomoYaml(parsed: ParsedConfig, options: MacRuntimeConfigOptions) -> String {
@@ -564,14 +684,23 @@ public enum ConfigParser {
             options: options,
             dnsServers: publicDns.isEmpty ? ["223.5.5.5", "119.29.29.29", "8.8.8.8"] : orderedUnique(publicDns),
             encryptedDns: parsed.general.encryptedDnsServers,
-            fakeIpFilters: parsed.general.alwaysRealIp,
+            fakeIpFilters: parsed.general.alwaysRealIp + options.overrides.extraFakeIpFilters,
             includeDns: true,
             enableProcessMatch: options.processMatchEnabled
         ))
 
-        if !parsed.hosts.isEmpty {
+        let overrideHosts = parseOverrideHosts(options.overrides.customHosts)
+        var mergedHosts: [ParsedHost] = []
+        var seenHostDomains = Set<String>()
+        for h in (overrideHosts + parsed.hosts) {
+            let key = h.domain.lowercased()
+            if seenHostDomains.insert(key).inserted {
+                mergedHosts.append(h)
+            }
+        }
+        if !mergedHosts.isEmpty {
             lines.append("hosts:")
-            for h in parsed.hosts {
+            for h in mergedHosts {
                 lines.append("  \(yamlQuote(h.domain)): \(yamlQuote(h.value))")
             }
             lines.append("")
@@ -712,6 +841,9 @@ public enum ConfigParser {
             return finalTargets.contains(mapped) ? mapped : firstGroupName
         }
 
+        // Prepend user's persistent Local Override rules with highest priority
+        emittedRules.append(contentsOf: emitOverrideRuleLines(options.overrides, resolvePolicy: resolvePolicy))
+
         var hasMatch = false
         for rule in parsed.rules {
             let policy = resolvePolicy(rule.policy)
@@ -850,7 +982,8 @@ public enum ConfigParser {
                 "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com",
                 "captive.apple.com", "+.push.apple.com", "mesu.apple.com", "swscan.apple.com"
             ]
-            for f in orderedUnique(defaultFilters + fakeIpFilters) {
+            let cleanFakeIp = fakeIpFilters.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            for f in orderedUnique(defaultFilters + cleanFakeIp) {
                 lines.append("    - \(yamlQuote(f))")
             }
             lines.append("")
@@ -862,19 +995,27 @@ public enum ConfigParser {
             lines.append("  stack: system")
             lines.append("  auto-route: true")
             lines.append("  auto-detect-interface: true")
-            lines.append("  strict-route: true")
+            lines.append("  strict-route: \(options.tunStrictRoute ? "true" : "false")")
             lines.append("  mtu: 9000")
             lines.append("  dns-hijack:")
             lines.append("    - any:53")
             lines.append("    - tcp://any:53")
             lines.append("  route-exclude-address:")
-            lines.append("    - 192.168.0.0/16")
-            lines.append("    - 10.0.0.0/8")
-            lines.append("    - 172.16.0.0/12")
-            lines.append("    - 100.64.0.0/10")
-            lines.append("    - 169.254.0.0/16")
-            lines.append("    - fe80::/10")
-            lines.append("    - fc00::/7")
+            let defaultExcludes = [
+                "192.168.0.0/16",
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "100.64.0.0/10",
+                "169.254.0.0/16",
+                "fe80::/10",
+                "fc00::/7"
+            ]
+            let extraExcludes = options.overrides.extraRouteExcludes
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            for cidr in orderedUnique(defaultExcludes + extraExcludes) {
+                lines.append("    - \(cidr)")
+            }
             lines.append("")
         } else {
             lines.append("tun:")
@@ -979,17 +1120,35 @@ public enum ConfigParser {
             lines.append("    port: \(p.port)")
             lines.append("    uuid: \(yamlQuote(uuid))")
             lines.append("    udp: \(udp)")
-            if params["tls"]?.lowercased() == "true" {
+            if tfo { lines.append("    tfo: true") }
+            let realityPub = params["reality-public-key"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isTls = params["tls"]?.lowercased() == "true" || !realityPub.isEmpty
+            if isTls {
                 lines.append("    tls: true")
-                if let sni = params["sni"] { lines.append("    servername: \(yamlQuote(sni))") }
+                if let sni = params["sni"], !sni.isEmpty { lines.append("    servername: \(yamlQuote(sni))") }
                 if skipCert { lines.append("    skip-cert-verify: true") }
+                let fp = params["client-fingerprint"] ?? params["fingerprint"] ?? (realityPub.isEmpty ? nil : "chrome")
+                if let fp, !fp.isEmpty {
+                    lines.append("    client-fingerprint: \(yamlQuote(fp))")
+                }
+                if !realityPub.isEmpty {
+                    lines.append("    reality-opts:")
+                    lines.append("      public-key: \(yamlQuote(realityPub))")
+                    if let sid = params["reality-short-id"], !sid.isEmpty {
+                        lines.append("      short-id: \(yamlQuote(sid))")
+                    }
+                }
             }
-            if let flow = params["flow"] { lines.append("    flow: \(yamlQuote(flow))") }
+            if let flow = params["flow"], !flow.isEmpty { lines.append("    flow: \(yamlQuote(flow))") }
             if params["ws"]?.lowercased() == "true" {
                 lines.append("    network: ws")
                 lines.append("    ws-opts:")
                 lines.append("      path: \(yamlQuote(params["ws-path"] ?? "/"))")
                 appendWsHeaders(&lines, params["ws-headers"])
+            } else if let grpcSvc = params["grpc-service-name"], !grpcSvc.isEmpty {
+                lines.append("    network: grpc")
+                lines.append("    grpc-opts:")
+                lines.append("      grpc-service-name: \(yamlQuote(grpcSvc))")
             }
         case "hysteria2":
             guard let password = params["password"] else { return nil }
@@ -1077,6 +1236,13 @@ public enum ConfigParser {
         default:
             return nil
         }
+
+        // Chained / dialer-proxy support (e.g. airport node -> dedicated static residential/jump IP)
+        if let dialer = (params["underlying-proxy"] ?? params["dialer-proxy"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !dialer.isEmpty {
+            lines.append("    dialer-proxy: \(yamlQuote(dialer))")
+        }
+
         return lines.joined(separator: "\n")
     }
 
@@ -1293,6 +1459,303 @@ public enum ConfigParser {
     private static func shortHash(_ value: String) -> String {
         let digest = SHA256.hash(data: Data(value.utf8))
         return digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Subscription-Userinfo Header Parser
+
+    /// Parses standard `Subscription-Userinfo: upload=...; download=...; total=...; expire=...` headers.
+    public static func parseSubscriptionUserinfo(_ header: String?) -> SubscriptionUsage? {
+        guard let header, !header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var upload: Int64 = 0
+        var download: Int64 = 0
+        var total: Int64 = 0
+        var expire: Int64? = nil
+        var foundAny = false
+
+        for part in header.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let key = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces).lowercased()
+            let valStr = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            let parsedNum: Int64? = Int64(valStr) ?? Double(valStr).flatMap { $0.isFinite ? Int64($0) : nil }
+            guard let num = parsedNum, num >= 0 else { continue }
+            switch key {
+            case "upload": upload = num; foundAny = true
+            case "download": download = num; foundAny = true
+            case "total": total = num; foundAny = true
+            case "expire": expire = num > 0 ? num : nil; foundAny = true
+            default: break
+            }
+        }
+        guard foundAny && (total > 0 || upload > 0 || download > 0 || expire != nil) else { return nil }
+        return SubscriptionUsage(uploadBytes: upload, downloadBytes: download, totalBytes: total, expireTimestamp: expire)
+    }
+
+    // MARK: - Share URI & Base64 Node List Converter
+
+    private static let shareSchemes = ["vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://"]
+
+    /// Converts single or multiple share URIs (or a Base64-encoded list of them) into a valid Surge `.conf`
+    /// profile ready for mihomo conversion. Returns `nil` if input is already `.conf` / YAML or not share URIs.
+    public static func parseShareUriLinesIfNeeded(_ rawContent: String) -> String? {
+        let trimmed = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if isLikelyYaml(trimmed) { return nil }
+        let lowerHead = trimmed.prefix(256).lowercased()
+        if lowerHead.contains("[general]") || lowerHead.contains("[proxy]") || lowerHead.contains("#!managed-config") {
+            return nil
+        }
+
+        let candidateText: String
+        if containsShareScheme(trimmed) {
+            candidateText = trimmed
+        } else if let decoded = decodeBase64Flexible(trimmed), containsShareScheme(decoded) {
+            candidateText = decoded
+        } else {
+            return nil
+        }
+
+        var parsedProxies: [ParsedProxy] = []
+        var usedNames = Set<String>()
+        for rawLine in candidateText.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, containsShareScheme(line) else { continue }
+            if var proxy = parseSingleShareUri(line) {
+                var name = proxy.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if name.isEmpty { name = "\(proxy.type.uppercased())-\(proxy.server)" }
+                name = name.replacingOccurrences(of: "=", with: "-")
+                    .replacingOccurrences(of: ",", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                var unique = name
+                var suffix = 2
+                while !usedNames.insert(unique).inserted {
+                    unique = "\(name) \(suffix)"
+                    suffix += 1
+                }
+                proxy.name = unique
+                parsedProxies.append(proxy)
+            }
+        }
+        guard !parsedProxies.isEmpty else { return nil }
+
+        // Build clean Clash/mihomo YAML directly so VLESS Reality / Hysteria2 / TUIC / VMess all preserve full fidelity!
+        var lines: [String] = ["proxies:"]
+        var validNames: [String] = []
+        for p in parsedProxies {
+            if let block = convertProxyToYaml(p, wgSections: [:]) {
+                lines.append(block)
+                validNames.append(p.name)
+            }
+        }
+        guard !validNames.isEmpty else { return nil }
+
+        lines.append("")
+        lines.append("proxy-groups:")
+        lines.append("  - name: \"🚀 节点选择\"")
+        lines.append("    type: select")
+        lines.append("    proxies:")
+        if validNames.count > 1 {
+            lines.append("      - \"♻️ 自动选择\"")
+        }
+        for n in validNames {
+            lines.append("      - \(yamlQuote(n))")
+        }
+        lines.append("      - DIRECT")
+
+        if validNames.count > 1 {
+            lines.append("  - name: \"♻️ 自动选择\"")
+            lines.append("    type: url-test")
+            lines.append("    url: \"http://www.gstatic.com/generate_204\"")
+            lines.append("    interval: 600")
+            lines.append("    tolerance: 80")
+            lines.append("    proxies:")
+            for n in validNames {
+                lines.append("      - \(yamlQuote(n))")
+            }
+        }
+
+        lines.append("")
+        lines.append("rules:")
+        for r in [
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+            "DOMAIN-SUFFIX,cn,DIRECT",
+            "GEOIP,CN,DIRECT,no-resolve",
+            "MATCH,🚀 节点选择"
+        ] {
+            lines.append("  - \(yamlQuote(r))")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func containsShareScheme(_ text: String) -> Bool {
+        let low = text.lowercased()
+        return shareSchemes.contains { low.contains($0) }
+    }
+
+    private static func decodeBase64Flexible(_ raw: String) -> String? {
+        var cleaned = raw
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = cleaned.count % 4
+        if rem > 0 { cleaned += String(repeating: "=", count: 4 - rem) }
+        guard let data = Data(base64Encoded: cleaned),
+              let str = String(data: data, encoding: .utf8) else { return nil }
+        return str
+    }
+
+    private static func parseSingleShareUri(_ uri: String) -> ParsedProxy? {
+        let lower = uri.lowercased()
+        if lower.hasPrefix("vmess://") {
+            return parseVmessUri(uri)
+        }
+        if lower.hasPrefix("ss://") {
+            return parseShadowsocksUri(uri)
+        }
+        guard let comps = URLComponents(string: uri),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host, !host.isEmpty,
+              let port = comps.port, (1...65535).contains(port) else { return nil }
+
+        let name = (comps.fragment?.removingPercentEncoding ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var q: [String: String] = [:]
+        for item in comps.queryItems ?? [] {
+            if let v = item.value { q[item.name.lowercased()] = v }
+        }
+        let user = (comps.user ?? "").removingPercentEncoding ?? (comps.user ?? "")
+        let pass = (comps.password ?? "").removingPercentEncoding ?? (comps.password ?? "")
+        let insecure = (q["insecure"] == "1" || q["allowinsecure"] == "1" || q["allowinsecure"]?.lowercased() == "true")
+
+        switch scheme {
+        case "vless":
+            guard !user.isEmpty else { return nil }
+            var params: [String: String] = ["uuid": user, "udp-relay": "true"]
+            let sec = (q["security"] ?? "").lowercased()
+            if sec == "tls" || sec == "reality" { params["tls"] = "true" }
+            if let sni = q["sni"], !sni.isEmpty { params["sni"] = sni }
+            if let fp = q["fp"], !fp.isEmpty { params["client-fingerprint"] = fp }
+            if let pbk = q["pbk"], !pbk.isEmpty { params["reality-public-key"] = pbk }
+            if let sid = q["sid"], !sid.isEmpty { params["reality-short-id"] = sid }
+            if let flow = q["flow"], !flow.isEmpty { params["flow"] = flow }
+            if insecure { params["skip-cert-verify"] = "true" }
+            let netType = (q["type"] ?? "tcp").lowercased()
+            if netType == "ws" {
+                params["ws"] = "true"
+                params["ws-path"] = q["path"] ?? "/"
+                if let wsHost = q["host"], !wsHost.isEmpty { params["ws-headers"] = "Host:\(wsHost)" }
+            } else if netType == "grpc", let svc = q["servicename"], !svc.isEmpty {
+                params["grpc-service-name"] = svc
+            }
+            return ParsedProxy(name: name.isEmpty ? "VLESS-\(host)" : name, type: "vless", server: host, port: port, params: params)
+
+        case "trojan":
+            guard !user.isEmpty else { return nil }
+            var params: [String: String] = ["password": user, "udp-relay": "true"]
+            if let sni = q["sni"] ?? q["peer"], !sni.isEmpty { params["sni"] = sni }
+            if insecure { params["skip-cert-verify"] = "true" }
+            if (q["type"] ?? "").lowercased() == "ws" {
+                params["ws"] = "true"
+                params["ws-path"] = q["path"] ?? "/"
+                if let wsHost = q["host"], !wsHost.isEmpty { params["ws-headers"] = "Host:\(wsHost)" }
+            }
+            return ParsedProxy(name: name.isEmpty ? "Trojan-\(host)" : name, type: "trojan", server: host, port: port, params: params)
+
+        case "hysteria2", "hy2":
+            let auth = pass.isEmpty ? user : "\(user):\(pass)"
+            guard !auth.isEmpty else { return nil }
+            var params: [String: String] = ["password": auth]
+            if let sni = q["sni"], !sni.isEmpty { params["sni"] = sni }
+            if insecure { params["skip-cert-verify"] = "true" }
+            if let obfs = q["obfs"], !obfs.isEmpty, obfs.lowercased() != "none" { params["obfs"] = obfs }
+            if let obfsPw = q["obfs-password"], !obfsPw.isEmpty { params["obfs-password"] = obfsPw }
+            if let mport = q["mport"], !mport.isEmpty { params["port-hopping"] = mport }
+            return ParsedProxy(name: name.isEmpty ? "Hy2-\(host)" : name, type: "hysteria2", server: host, port: port, params: params)
+
+        case "tuic":
+            var params: [String: String] = [:]
+            if !user.isEmpty { params["uuid"] = user }
+            if !pass.isEmpty { params["password"] = pass }
+            if let sni = q["sni"], !sni.isEmpty { params["sni"] = sni }
+            if insecure { params["skip-cert-verify"] = "true" }
+            return ParsedProxy(name: name.isEmpty ? "TUIC-\(host)" : name, type: "tuic", server: host, port: port, params: params)
+
+        default:
+            return nil
+        }
+    }
+
+    private static func parseVmessUri(_ uri: String) -> ParsedProxy? {
+        let payload = String(uri.dropFirst("vmess://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let decoded = decodeBase64Flexible(payload),
+              let data = decoded.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let server = obj["add"] as? String, !server.isEmpty,
+              let uuid = obj["id"] as? String, !uuid.isEmpty else { return nil }
+        let port: Int
+        if let p = obj["port"] as? Int { port = p }
+        else if let ps = obj["port"] as? String, let p = Int(ps) { port = p }
+        else { return nil }
+        guard (1...65535).contains(port) else { return nil }
+
+        let name = ((obj["ps"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var params: [String: String] = [
+            "uuid": uuid,
+            "encrypt-method": (obj["scy"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "auto",
+            "udp-relay": "true"
+        ]
+        let aid = (obj["aid"] as? Int) ?? Int((obj["aid"] as? String) ?? "0") ?? 0
+        if aid != 0 { params["vmess-aead"] = "false" }
+        if ((obj["tls"] as? String) ?? "").lowercased() == "tls" {
+            params["tls"] = "true"
+            if let sni = (obj["sni"] as? String), !sni.isEmpty { params["sni"] = sni }
+            else if let h = (obj["host"] as? String), !h.isEmpty { params["sni"] = h }
+        }
+        if ((obj["net"] as? String) ?? "").lowercased() == "ws" {
+            params["ws"] = "true"
+            params["ws-path"] = (obj["path"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "/"
+            if let h = (obj["host"] as? String), !h.isEmpty { params["ws-headers"] = "Host:\(h)" }
+        }
+        return ParsedProxy(name: name.isEmpty ? "VMess-\(server)" : name, type: "vmess", server: server, port: port, params: params)
+    }
+
+    private static func parseShadowsocksUri(_ uri: String) -> ParsedProxy? {
+        var rest = String(uri.dropFirst("ss://".count))
+        var name = ""
+        if let hashIdx = rest.firstIndex(of: "#") {
+            name = String(rest[rest.index(after: hashIdx)...]).removingPercentEncoding ?? ""
+            rest = String(rest[..<hashIdx])
+        }
+        if let qIdx = rest.firstIndex(of: "?") {
+            rest = String(rest[..<qIdx])
+        }
+        let userInfo: String
+        let hostPort: String
+        if let atIdx = rest.lastIndex(of: "@") {
+            let rawUser = String(rest[..<atIdx])
+            hostPort = String(rest[rest.index(after: atIdx)...])
+            userInfo = rawUser.contains(":") ? (rawUser.removingPercentEncoding ?? rawUser) : (decodeBase64Flexible(rawUser) ?? rawUser)
+        } else if let decoded = decodeBase64Flexible(rest), let atIdx = decoded.lastIndex(of: "@") {
+            userInfo = String(decoded[..<atIdx])
+            hostPort = String(decoded[decoded.index(after: atIdx)...])
+        } else {
+            return nil
+        }
+        guard let colonAuth = userInfo.firstIndex(of: ":"),
+              let colonHost = hostPort.lastIndex(of: ":") else { return nil }
+        let cipher = String(userInfo[..<colonAuth])
+        let password = String(userInfo[userInfo.index(after: colonAuth)...])
+        let server = String(hostPort[..<colonHost]).trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+        guard !cipher.isEmpty, !server.isEmpty,
+              let port = Int(hostPort[hostPort.index(after: colonHost)...]),
+              (1...65535).contains(port) else { return nil }
+        let params: [String: String] = ["encrypt-method": cipher, "password": password, "udp-relay": "true"]
+        return ParsedProxy(name: name.isEmpty ? "SS-\(server)" : name, type: "ss", server: server, port: port, params: params)
     }
 
     public static let defaultConf = """

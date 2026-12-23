@@ -15,6 +15,7 @@ final class AppState {
     let networkMonitor = NetworkMonitor()
 
     var settings: AppSettings
+    var localOverrides: LocalOverrideConfig
     var profiles: [ConfigProfile]
     var parsedActiveConfig: ParsedConfig
 
@@ -23,6 +24,7 @@ final class AppState {
     var connectedSince: Date?
     var coreVersion: String = "v1.19"
     var helperStatus: HelperStatus = HelperStatus()
+    var helperNeedsUpdate: Bool = false
     var activeProxyInterfaces: [String] = []
     var activeMixedPort: Int = 6152
     var localLanIP: String?
@@ -74,6 +76,7 @@ final class AppState {
     private var connectionsTask: Task<Void, Never>?
     private var logsTask: Task<Void, Never>?
     private var helperWatchdogTask: Task<Void, Never>?
+    private var subscriptionAutoUpdateTask: Task<Void, Never>?
     private var proxyApplyTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var logSequence: Int64 = 0
@@ -92,8 +95,10 @@ final class AppState {
         self.proxyManager = SystemProxyManager(supportDir: store.supportDir)
 
         let loadedSettings = store.loadSettings()
+        let loadedOverrides = store.loadLocalOverrides()
         let loadedProfiles = store.loadProfiles()
         self.settings = loadedSettings
+        self.localOverrides = loadedOverrides
         self.profiles = loadedProfiles
         let active = loadedProfiles.first(where: { $0.id == loadedSettings.activeProfileId }) ?? loadedProfiles[0]
         self.parsedActiveConfig = ConfigParser.parse(active.rawContent)
@@ -121,6 +126,7 @@ final class AppState {
                 await self?.handlePhysicalNetworkChange()
             }
         }
+        startSubscriptionAutoUpdateLoop()
     }
 
     func seedStaticGroupsFromConfig() {
@@ -152,12 +158,48 @@ final class AppState {
     }
 
     func refreshHelperStatus() {
+        let coreBin = locateBundledBinary("iced-americano-core")
+        let helperBin = locateBundledBinary("iced-americano-helper")
         Task.detached(priority: .utility) { [helperClient] in
             let st = helperClient.queryStatus()
+            let needsUpgrade: Bool
+            if st.installed, let coreBin, let helperBin {
+                needsUpgrade = helperClient.needsBinaryUpgrade(bundledCoreURL: coreBin, bundledHelperURL: helperBin)
+            } else {
+                needsUpgrade = false
+            }
             await MainActor.run { [weak self] in
                 self?.helperStatus = st
+                self?.helperNeedsUpdate = needsUpgrade
             }
         }
+    }
+
+    private func mergedBypassDomains() -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for d in (parsedActiveConfig.general.skipProxy + localOverrides.extraSkipProxy) {
+            let clean = d.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty && seen.insert(clean.lowercased()).inserted {
+                out.append(clean)
+            }
+        }
+        return out
+    }
+
+    private func makeRuntimeConfigOptions(mixedPort: Int, dnsPort: Int) -> MacRuntimeConfigOptions {
+        MacRuntimeConfigOptions(
+            outboundMode: settings.outboundMode,
+            enhancedMode: settings.enhancedModeEnabled,
+            mixedPort: mixedPort,
+            allowLan: settings.allowLan,
+            ipv6Enabled: settings.ipv6Enabled,
+            fakeIpEnabled: settings.fakeIpEnabled,
+            dnsPort: dnsPort,
+            processMatchEnabled: settings.processMatchEnabled,
+            tunStrictRoute: settings.tunStrictRoute,
+            overrides: localOverrides
+        )
     }
 
     private func detectCoreVersion() {
@@ -249,16 +291,7 @@ final class AppState {
         controllerSecret = secret
         api.configure(hostPort: "127.0.0.1:\(ctlPort)", secret: secret)
 
-        let options = MacRuntimeConfigOptions(
-            outboundMode: settings.outboundMode,
-            enhancedMode: settings.enhancedModeEnabled,
-            mixedPort: boundMixedPort,
-            allowLan: settings.allowLan,
-            ipv6Enabled: settings.ipv6Enabled,
-            fakeIpEnabled: settings.fakeIpEnabled,
-            dnsPort: dnsPort,
-            processMatchEnabled: settings.processMatchEnabled
-        )
+        let options = makeRuntimeConfigOptions(mixedPort: boundMixedPort, dnsPort: dnsPort)
         let yaml = ConfigParser.toMihomoYaml(activeProfile.rawContent, options: options)
         let configURL: URL
         do {
@@ -325,7 +358,7 @@ final class AppState {
         }
 
         if settings.systemProxyEnabled {
-            let bypass = parsedActiveConfig.general.skipProxy
+            let bypass = mergedBypassDomains()
             let port = boundMixedPort
             proxyApplyTask = Task {
                 let ifaces = await Task.detached { [proxyManager] in
@@ -588,6 +621,7 @@ final class AppState {
         lifecycleGeneration &+= 1
         proxyApplyTask?.cancel()
         helperWatchdogTask?.cancel()
+        subscriptionAutoUpdateTask?.cancel()
         endAppNapAssertion()
         stopTelemetryStreams()
         networkMonitor.stop()
@@ -635,22 +669,13 @@ final class AppState {
             seedStaticGroupsFromConfig()
             return
         }
-        let options = MacRuntimeConfigOptions(
-            outboundMode: settings.outboundMode,
-            enhancedMode: settings.enhancedModeEnabled,
-            mixedPort: activeMixedPort,
-            allowLan: settings.allowLan,
-            ipv6Enabled: settings.ipv6Enabled,
-            fakeIpEnabled: settings.fakeIpEnabled,
-            dnsPort: activeDnsPort,
-            processMatchEnabled: settings.processMatchEnabled
-        )
+        let options = makeRuntimeConfigOptions(mixedPort: activeMixedPort, dnsPort: activeDnsPort)
         let yaml = ConfigParser.toMihomoYaml(activeProfile.rawContent, options: options)
         do {
             let url = try store.writeRuntimeYaml(yaml)
             try await api.reloadConfig(path: url.path)
             if settings.systemProxyEnabled {
-                let bypass = parsedActiveConfig.general.skipProxy
+                let bypass = mergedBypassDomains()
                 let port = activeMixedPort
                 activeProxyInterfaces = await Task.detached { [proxyManager] in
                     proxyManager.enableSystemProxy(port: port, bypassDomains: bypass)
@@ -675,7 +700,7 @@ final class AppState {
         }
         guard lifecycleGeneration == gen, isRunning else { return }
         if settings.systemProxyEnabled {
-            let bypass = parsedActiveConfig.general.skipProxy
+            let bypass = mergedBypassDomains()
             let port = activeMixedPort
             let ifaces = await Task.detached { [proxyManager] in
                 proxyManager.enableSystemProxy(port: port, bypassDomains: bypass)
@@ -721,7 +746,7 @@ final class AppState {
         guard isRunning else { return }
         Task {
             if enabled {
-                let bypass = parsedActiveConfig.general.skipProxy
+                let bypass = mergedBypassDomains()
                 let port = activeMixedPort
                 activeProxyInterfaces = await Task.detached { [proxyManager] in
                     proxyManager.enableSystemProxy(port: port, bypassDomains: bypass)
@@ -770,9 +795,24 @@ final class AppState {
             try? await Task.sleep(for: .milliseconds(delayMs))
             let st = await Task.detached { [helperClient] in helperClient.queryStatus() }.value
             helperStatus = st
-            if st.installed { return }
+            if st.installed {
+                helperNeedsUpdate = false
+                return
+            }
         }
         throw NSError(domain: "Helper", code: 2, userInfo: [NSLocalizedDescriptionKey: "助手安装完成但暂未响应，请重试"])
+    }
+
+    func upgradeEnhancedHelper() async throws {
+        let wasRunningViaHelper = runningViaHelper && isRunning
+        if wasRunningViaHelper {
+            await stopCore()
+        }
+        try await installEnhancedHelper()
+        if wasRunningViaHelper {
+            await startCore()
+        }
+        showToast("已同步新版增强模式内核与助手")
     }
 
     func uninstallEnhancedHelper() {
@@ -787,6 +827,7 @@ final class AppState {
                     try helperClient.uninstallHelper()
                 }.value
                 helperStatus = HelperStatus(installed: false)
+                helperNeedsUpdate = false
                 showToast("已卸载增强模式助手")
             } catch {
                 showToast("卸载失败：\(error.localizedDescription)")
@@ -829,6 +870,94 @@ final class AppState {
         settings.processMatchEnabled = enabled
         store.saveSettings(settings)
         if isRunning { Task { await reloadActiveProfile() } }
+    }
+
+    func setTunStrictRoute(_ strict: Bool) {
+        guard settings.tunStrictRoute != strict else { return }
+        settings.tunStrictRoute = strict
+        store.saveSettings(settings)
+        if isRunning && settings.enhancedModeEnabled {
+            Task { await startCore() }
+        }
+    }
+
+    func setAutoUpdateSubscriptions(_ enabled: Bool) {
+        guard settings.autoUpdateSubscriptions != enabled else { return }
+        settings.autoUpdateSubscriptions = enabled
+        store.saveSettings(settings)
+        if enabled {
+            startSubscriptionAutoUpdateLoop()
+        } else {
+            subscriptionAutoUpdateTask?.cancel()
+            subscriptionAutoUpdateTask = nil
+        }
+    }
+
+    // MARK: - Persistent Local Override Layer
+
+    func saveLocalOverrides(_ updated: LocalOverrideConfig, toast: String? = "本地覆写已保存") {
+        let cleaned = LocalOverrideConfig(
+            prependRules: updated.prependRules.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
+            customHosts: updated.customHosts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
+            extraSkipProxy: updated.extraSkipProxy.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
+            extraFakeIpFilters: updated.extraFakeIpFilters.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
+            extraRouteExcludes: updated.extraRouteExcludes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        )
+        let routeExcludesChanged = cleaned.extraRouteExcludes != localOverrides.extraRouteExcludes
+        localOverrides = cleaned
+        store.saveLocalOverrides(cleaned)
+
+        // Auto-enable process matching if the user added any PROCESS-NAME / PROCESS-PATH rule
+        let needsProcess = cleaned.prependRules.contains { line in
+            let u = line.uppercased()
+            return u.hasPrefix("PROCESS-NAME,") || u.hasPrefix("PROCESS-PATH,")
+        }
+        if needsProcess && !settings.processMatchEnabled {
+            settings.processMatchEnabled = true
+            store.saveSettings(settings)
+        }
+
+        if isRunning {
+            Task {
+                if routeExcludesChanged && settings.enhancedModeEnabled {
+                    await startCore()
+                } else {
+                    await reloadActiveProfile()
+                }
+            }
+        }
+        if let toast { showToast(toast) }
+    }
+
+    func addOverrideRule(_ ruleLine: String, toast: String? = nil) {
+        let clean = ruleLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var next = localOverrides
+        next.prependRules.removeAll { $0.caseInsensitiveCompare(clean) == .orderedSame }
+        next.prependRules.insert(clean, at: 0)
+        saveLocalOverrides(next, toast: toast ?? "已添加到本地置顶规则：\(clean)")
+    }
+
+    func removeOverrideRule(at index: Int) {
+        guard localOverrides.prependRules.indices.contains(index) else { return }
+        var next = localOverrides
+        next.prependRules.remove(at: index)
+        saveLocalOverrides(next, toast: "已移除覆写规则")
+    }
+
+    func applyDevCoexistencePreset() {
+        var next = localOverrides
+        let devFakeIp = ["*.internal", "*.corp", "*.lan", "*.ts.net", "host.docker.internal", "*.orb.local"]
+        let devSkip = ["*.internal", "*.corp", "host.docker.internal", "*.orb.local", "*.ts.net"]
+        for d in devFakeIp where !next.extraFakeIpFilters.contains(where: { $0.caseInsensitiveCompare(d) == .orderedSame }) {
+            next.extraFakeIpFilters.append(d)
+        }
+        for d in devSkip where !next.extraSkipProxy.contains(where: { $0.caseInsensitiveCompare(d) == .orderedSame }) {
+            next.extraSkipProxy.append(d)
+        }
+        settings.tunStrictRoute = false
+        store.saveSettings(settings)
+        saveLocalOverrides(next, toast: "已应用 VPN / Docker / 内网共存预设")
     }
 
     func setShowMenuBarSpeed(_ show: Bool) {
@@ -880,19 +1009,50 @@ final class AppState {
         }
     }
 
-    func terminalProxyCommand(fish: Bool = false) -> String {
-        let p = effectiveMixedPort
-        if fish {
-            return "set -gx https_proxy http://127.0.0.1:\(p); set -gx http_proxy http://127.0.0.1:\(p); set -gx all_proxy socks5://127.0.0.1:\(p)"
+    func terminalNoProxyValue() -> String {
+        let defaults = ["localhost", "127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", ".local"]
+        var merged: [String] = []
+        var seen = Set<String>()
+        for raw in (defaults + localOverrides.extraSkipProxy) {
+            var item = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if item.hasPrefix("*.") {
+                // Convert Surge/macOS wildcard '*.corp' to curl/Go standard '.corp'
+                item = String(item.dropFirst())
+            }
+            if !item.isEmpty && seen.insert(item.lowercased()).inserted {
+                merged.append(item)
+            }
         }
-        return "export https_proxy=http://127.0.0.1:\(p) http_proxy=http://127.0.0.1:\(p) all_proxy=socks5://127.0.0.1:\(p)"
+        return merged.joined(separator: ",")
+    }
+
+    func terminalProxyCommand(fish: Bool = false, unset: Bool = false) -> String {
+        if unset {
+            if fish {
+                return "set -e http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY"
+            }
+            return "unset http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY"
+        }
+        let p = effectiveMixedPort
+        let noProxy = terminalNoProxyValue()
+        if fish {
+            return "set -gx https_proxy http://127.0.0.1:\(p); set -gx http_proxy http://127.0.0.1:\(p); set -gx all_proxy socks5://127.0.0.1:\(p); set -gx no_proxy '\(noProxy)'; set -gx NO_PROXY '\(noProxy)'"
+        }
+        return "export https_proxy=http://127.0.0.1:\(p) http_proxy=http://127.0.0.1:\(p) all_proxy=socks5://127.0.0.1:\(p) no_proxy='\(noProxy)' NO_PROXY='\(noProxy)'"
     }
 
     func copyTerminalProxyCommand(fish: Bool = false) {
-        let cmd = terminalProxyCommand(fish: fish)
+        let cmd = terminalProxyCommand(fish: fish, unset: false)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(cmd, forType: .string)
-        showToast("已复制终端代理命令")
+        showToast("已复制终端代理命令（含 no_proxy）")
+    }
+
+    func copyTerminalUnsetCommand(fish: Bool = false) {
+        let cmd = terminalProxyCommand(fish: fish, unset: true)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        showToast("已复制取消终端代理命令")
     }
 
     // MARK: - Proxies & Latency Testing
@@ -1118,17 +1278,25 @@ final class AppState {
             return
         }
         isBusy = true
+        let fallbackPort = isRunning ? effectiveMixedPort : nil
         Task {
             defer { isBusy = false }
             do {
-                let (suggested, content) = try await api.downloadSubscription(urlString: clean)
+                let (suggested, content, usage, usedProxy) = try await api.downloadSubscription(urlString: clean, proxyPort: fallbackPort)
                 let rawLast = URL(string: clean)?.lastPathComponent.split(separator: "?").first.map(String.init) ?? ""
                 let fallbackName = (rawLast.isEmpty || rawLast == "/") ? "订阅配置.conf" : rawLast
                 let finalName = customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? (suggested ?? fallbackName)
                     : customName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let parsed = ConfigParser.parse(content)
-                let profile = store.buildProfile(id: UUID().uuidString, name: finalName, rawContent: content, sourceUrl: clean, preParsed: parsed)
+                let profile = store.buildProfile(
+                    id: UUID().uuidString,
+                    name: finalName,
+                    rawContent: content,
+                    sourceUrl: clean,
+                    preParsed: parsed,
+                    subscriptionUsage: usage
+                )
                 profiles.insert(profile, at: 0)
                 settings.activeProfileId = profile.id
                 store.saveProfiles(profiles)
@@ -1140,7 +1308,7 @@ final class AppState {
                 } else {
                     seedStaticGroupsFromConfig()
                 }
-                showToast("已导入 \(profile.name)（\(profile.proxyCount) 节点）")
+                showToast("已导入 \(profile.name)（\(profile.proxyCount) 节点\(usedProxy ? " · 代理通道" : "")）")
             } catch {
                 showToast("订阅下载失败：\(error.localizedDescription)")
             }
@@ -1153,11 +1321,13 @@ final class AppState {
             showToast("配置内容不能为空")
             return
         }
-        let parsed = ConfigParser.parse(trimmed)
+        let normalized = ConfigParser.parseShareUriLinesIfNeeded(trimmed) ?? trimmed
+        let parsed = ConfigParser.parse(normalized)
+        let defaultName = parsed.isRawYaml ? "自建节点.yaml" : "本地配置.conf"
         let profile = store.buildProfile(
             id: UUID().uuidString,
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "本地配置.conf" : name,
-            rawContent: trimmed,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? defaultName : name,
+            rawContent: normalized,
             sourceUrl: nil,
             preParsed: parsed
         )
@@ -1172,7 +1342,7 @@ final class AppState {
         } else {
             seedStaticGroupsFromConfig()
         }
-        showToast("已导入 \(profile.name)")
+        showToast("已导入 \(profile.name)（\(profile.proxyCount) 节点）")
     }
 
     func importProfileFromFile(_ fileURL: URL) {
@@ -1186,17 +1356,24 @@ final class AppState {
         }
     }
 
-    func refreshSubscription(_ profile: ConfigProfile) {
+    func refreshSubscription(_ profile: ConfigProfile, silent: Bool = false) {
         guard let url = profile.sourceUrl, !url.isEmpty else {
-            showToast("该配置不是远程托管订阅")
+            if !silent { showToast("该配置不是远程托管订阅") }
             return
         }
-        isBusy = true
+        if !silent { isBusy = true }
+        let fallbackPort = isRunning ? effectiveMixedPort : nil
         Task {
-            defer { isBusy = false }
+            defer { if !silent { isBusy = false } }
             do {
-                let (_, content) = try await api.downloadSubscription(urlString: url)
-                let updated = store.buildProfile(id: profile.id, name: profile.name, rawContent: content, sourceUrl: url)
+                let (_, content, usage, usedProxy) = try await api.downloadSubscription(urlString: url, proxyPort: fallbackPort)
+                let updated = store.buildProfile(
+                    id: profile.id,
+                    name: profile.name,
+                    rawContent: content,
+                    sourceUrl: url,
+                    subscriptionUsage: usage ?? profile.subscriptionUsage
+                )
                 if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
                     profiles[idx] = updated
                     store.saveProfiles(profiles)
@@ -1204,16 +1381,74 @@ final class AppState {
                         parsedActiveConfig = ConfigParser.parse(updated.rawContent)
                         if isRunning { await reloadActiveProfile() } else { seedStaticGroupsFromConfig() }
                     }
-                    showToast("已更新 \(updated.name)（\(updated.proxyCount) 节点）")
+                    if !silent {
+                        showToast("已更新 \(updated.name)（\(updated.proxyCount) 节点\(usedProxy ? " · 代理通道" : "")）")
+                    }
                 }
             } catch {
-                showToast("更新失败：\(error.localizedDescription)")
+                if !silent { showToast("更新失败：\(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private func startSubscriptionAutoUpdateLoop() {
+        subscriptionAutoUpdateTask?.cancel()
+        subscriptionAutoUpdateTask = nil
+        guard settings.autoUpdateSubscriptions else { return }
+
+        subscriptionAutoUpdateTask = Task { [weak self] in
+            // Initial check 20s after app launch, then every 30 minutes
+            try? await Task.sleep(for: .seconds(20))
+            while !Task.isCancelled {
+                guard let self else { break }
+                if self.settings.autoUpdateSubscriptions {
+                    await self.refreshStaleSubscriptionsSilently()
+                }
+                try? await Task.sleep(for: .seconds(1800))
+            }
+        }
+    }
+
+    private func refreshStaleSubscriptionsSilently() async {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let defaultIntervalSec = max(3600, settings.subscriptionUpdateIntervalHours * 3600)
+        let snapshot = profiles
+        for profile in snapshot {
+            guard let url = profile.sourceUrl, !url.isEmpty else { continue }
+            let parsed = (profile.id == activeProfile.id) ? parsedActiveConfig : ConfigParser.parse(profile.rawContent)
+            let intervalSec = max(3600, min(parsed.managedIntervalSec, defaultIntervalSec))
+            let ageSec = (nowMs - profile.updatedAtMs) / 1000
+            if ageSec >= Int64(intervalSec) {
+                let fallbackPort = isRunning ? effectiveMixedPort : nil
+                if let (_, content, usage, _) = try? await api.downloadSubscription(urlString: url, proxyPort: fallbackPort) {
+                    let updated = store.buildProfile(
+                        id: profile.id,
+                        name: profile.name,
+                        rawContent: content,
+                        sourceUrl: url,
+                        subscriptionUsage: usage ?? profile.subscriptionUsage
+                    )
+                    if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+                        profiles[idx] = updated
+                        store.saveProfiles(profiles)
+                        if settings.activeProfileId == profile.id {
+                            parsedActiveConfig = ConfigParser.parse(updated.rawContent)
+                            if isRunning { await reloadActiveProfile() } else { seedStaticGroupsFromConfig() }
+                        }
+                    }
+                }
             }
         }
     }
 
     func updateProfileContent(_ profile: ConfigProfile, newName: String, newRaw: String) {
-        let updated = store.buildProfile(id: profile.id, name: newName, rawContent: newRaw, sourceUrl: profile.sourceUrl)
+        let updated = store.buildProfile(
+            id: profile.id,
+            name: newName,
+            rawContent: newRaw,
+            sourceUrl: profile.sourceUrl,
+            subscriptionUsage: profile.subscriptionUsage
+        )
         if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
             profiles[idx] = updated
             store.saveProfiles(profiles)
@@ -1249,15 +1484,7 @@ final class AppState {
     }
 
     func previewConvertedYaml(_ raw: String) -> String {
-        ConfigParser.toMihomoYaml(raw, options: MacRuntimeConfigOptions(
-            outboundMode: settings.outboundMode,
-            enhancedMode: settings.enhancedModeEnabled,
-            mixedPort: settings.mixedPort,
-            allowLan: settings.allowLan,
-            ipv6Enabled: settings.ipv6Enabled,
-            fakeIpEnabled: settings.fakeIpEnabled,
-            processMatchEnabled: settings.processMatchEnabled
-        ))
+        ConfigParser.toMihomoYaml(raw, options: makeRuntimeConfigOptions(mixedPort: settings.mixedPort, dnsPort: activeDnsPort))
     }
 
     // MARK: - Diagnostics & Connections

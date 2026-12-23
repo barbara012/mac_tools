@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 import IcedAmericanoCore
@@ -71,6 +72,34 @@ final class HelperClient: @unchecked Sendable {
 
     func stopCore() {
         _ = try? send(cmd: "stop")
+    }
+
+    /// Compares SHA-256 digests of bundled core/helper binaries against installed privileged copies.
+    /// Returns `true` if the installed helper or core binary is out-of-date with the current app bundle.
+    func needsBinaryUpgrade(bundledCoreURL: URL, bundledHelperURL: URL) -> Bool {
+        let installedCore = URL(fileURLWithPath: Self.installRoot + "/bin/iced-americano-core")
+        let installedHelper = URL(fileURLWithPath: Self.installRoot + "/bin/iced-americano-helper")
+        guard let h1 = Self.sha256File(bundledCoreURL),
+              let h2 = Self.sha256File(installedCore),
+              let h3 = Self.sha256File(bundledHelperURL),
+              let h4 = Self.sha256File(installedHelper) else {
+            return true
+        }
+        return h1 != h2 || h3 != h4
+    }
+
+    private static func sha256File(_ url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = fh.readData(ofLength: 256 * 1024)
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Strict POSIX single-quote escaping preventing shell metacharacter / $(...) / backtick injection.

@@ -314,6 +314,57 @@ struct ActivityView: View {
                 }
             }
 
+            // One-click persistent local override rules for this host / process
+            let targetHost = conn.host.isEmpty ? conn.destinationIP : conn.host
+            let isIPTarget = conn.host.isEmpty
+            let primaryProxyGroup = state.proxyGroups.first?.name ?? "Proxy"
+
+            if !targetHost.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("一键加入本地置顶规则（更新订阅不丢失）")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        quickRuleButton("直连", tint: BrandColors.accentGreen) {
+                            let r = isIPTarget
+                                ? "IP-CIDR,\(targetHost)\(targetHost.contains(":") ? "/128" : "/32"),DIRECT,no-resolve"
+                                : "DOMAIN,\(targetHost),DIRECT"
+                            state.addOverrideRule(r)
+                        }
+                        quickRuleButton("走代理", tint: BrandColors.accentBlue) {
+                            let r = isIPTarget
+                                ? "IP-CIDR,\(targetHost)\(targetHost.contains(":") ? "/128" : "/32"),\(primaryProxyGroup),no-resolve"
+                                : "DOMAIN,\(targetHost),\(primaryProxyGroup)"
+                            state.addOverrideRule(r)
+                        }
+                        quickRuleButton("拒绝", tint: BrandColors.accentRed) {
+                            let r = isIPTarget
+                                ? "IP-CIDR,\(targetHost)\(targetHost.contains(":") ? "/128" : "/32"),REJECT,no-resolve"
+                                : "DOMAIN,\(targetHost),REJECT"
+                            state.addOverrideRule(r)
+                        }
+                    }
+                    if !conn.process.isEmpty {
+                        Button {
+                            state.addOverrideRule("PROCESS-NAME,\(conn.process),DIRECT")
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "app.badge.checkmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text("进程「\(conn.process)」始终直连")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(BrandColors.accentGreen)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6.5)
+                            .background(BrandColors.accentGreen.opacity(0.13), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             HStack(spacing: 8) {
                 Button {
                     NSPasteboard.general.clearContents()
@@ -348,6 +399,18 @@ struct ActivityView: View {
         .frame(width: 316)
         .nativeLiquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: Color.black.opacity(0.28), radius: 24, y: 10)
+    }
+
+    private func quickRuleButton(_ title: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6.5)
+                .background(tint.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func inspectorField(_ title: String, _ value: String, mono: Bool = false) -> some View {

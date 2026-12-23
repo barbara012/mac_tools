@@ -88,4 +88,20 @@ public enum Formatters {
                 .minute(.twoDigits)
         )
     }
+
+    public static func formatExpiry(_ unixSeconds: Int64?, now: Date = Date()) -> String? {
+        guard let unixSeconds, unixSeconds > 0 else { return nil }
+        let expDate = Date(timeIntervalSince1970: TimeInterval(unixSeconds))
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let dateStr = df.string(from: expDate)
+        let days = Int(floor(expDate.timeIntervalSince(now) / 86400.0))
+        if days < 0 {
+            return "\(dateStr) · 已到期"
+        } else if days == 0 {
+            return "\(dateStr) · 今日到期"
+        } else {
+            return "\(dateStr) · 剩 \(days) 天"
+        }
+    }
 }

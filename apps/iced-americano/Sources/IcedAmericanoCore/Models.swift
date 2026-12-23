@@ -87,6 +87,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var autoStartCore: Bool = false
     public var latencyTestUrl: String = "http://www.gstatic.com/generate_204"
     public var processMatchEnabled: Bool = false
+    public var tunStrictRoute: Bool = false
+    public var autoUpdateSubscriptions: Bool = true
+    public var subscriptionUpdateIntervalHours: Int = 24
 
     public init() {}
 
@@ -107,6 +110,71 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.autoStartCore = try c.decodeIfPresent(Bool.self, forKey: .autoStartCore) ?? d.autoStartCore
         self.latencyTestUrl = try c.decodeIfPresent(String.self, forKey: .latencyTestUrl) ?? d.latencyTestUrl
         self.processMatchEnabled = try c.decodeIfPresent(Bool.self, forKey: .processMatchEnabled) ?? d.processMatchEnabled
+        self.tunStrictRoute = try c.decodeIfPresent(Bool.self, forKey: .tunStrictRoute) ?? d.tunStrictRoute
+        self.autoUpdateSubscriptions = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateSubscriptions) ?? d.autoUpdateSubscriptions
+        self.subscriptionUpdateIntervalHours = try c.decodeIfPresent(Int.self, forKey: .subscriptionUpdateIntervalHours) ?? d.subscriptionUpdateIntervalHours
+    }
+}
+
+public struct SubscriptionUsage: Codable, Sendable, Equatable {
+    public var uploadBytes: Int64
+    public var downloadBytes: Int64
+    public var totalBytes: Int64
+    public var expireTimestamp: Int64?
+
+    public var usedBytes: Int64 { max(0, uploadBytes) + max(0, downloadBytes) }
+    public var remainingBytes: Int64 { max(0, totalBytes - usedBytes) }
+    public var usedRatio: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
+    }
+
+    public init(uploadBytes: Int64 = 0, downloadBytes: Int64 = 0, totalBytes: Int64 = 0, expireTimestamp: Int64? = nil) {
+        self.uploadBytes = uploadBytes
+        self.downloadBytes = downloadBytes
+        self.totalBytes = totalBytes
+        self.expireTimestamp = expireTimestamp
+    }
+}
+
+public struct LocalOverrideConfig: Codable, Sendable, Equatable {
+    public var prependRules: [String] = []
+    public var customHosts: [String] = []
+    public var extraSkipProxy: [String] = []
+    public var extraFakeIpFilters: [String] = []
+    public var extraRouteExcludes: [String] = []
+
+    public var isEmpty: Bool {
+        prependRules.isEmpty && customHosts.isEmpty && extraSkipProxy.isEmpty &&
+        extraFakeIpFilters.isEmpty && extraRouteExcludes.isEmpty
+    }
+
+    public var totalCount: Int {
+        prependRules.count + customHosts.count + extraSkipProxy.count +
+        extraFakeIpFilters.count + extraRouteExcludes.count
+    }
+
+    public init(
+        prependRules: [String] = [],
+        customHosts: [String] = [],
+        extraSkipProxy: [String] = [],
+        extraFakeIpFilters: [String] = [],
+        extraRouteExcludes: [String] = []
+    ) {
+        self.prependRules = prependRules
+        self.customHosts = customHosts
+        self.extraSkipProxy = extraSkipProxy
+        self.extraFakeIpFilters = extraFakeIpFilters
+        self.extraRouteExcludes = extraRouteExcludes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.prependRules = try c.decodeIfPresent([String].self, forKey: .prependRules) ?? []
+        self.customHosts = try c.decodeIfPresent([String].self, forKey: .customHosts) ?? []
+        self.extraSkipProxy = try c.decodeIfPresent([String].self, forKey: .extraSkipProxy) ?? []
+        self.extraFakeIpFilters = try c.decodeIfPresent([String].self, forKey: .extraFakeIpFilters) ?? []
+        self.extraRouteExcludes = try c.decodeIfPresent([String].self, forKey: .extraRouteExcludes) ?? []
     }
 }
 
@@ -120,6 +188,7 @@ public struct ConfigProfile: Codable, Sendable, Identifiable, Equatable {
     public var groupCount: Int
     public var ruleCount: Int
     public var isYaml: Bool
+    public var subscriptionUsage: SubscriptionUsage?
 
     public init(
         id: String,
@@ -130,7 +199,8 @@ public struct ConfigProfile: Codable, Sendable, Identifiable, Equatable {
         proxyCount: Int = 0,
         groupCount: Int = 0,
         ruleCount: Int = 0,
-        isYaml: Bool = false
+        isYaml: Bool = false,
+        subscriptionUsage: SubscriptionUsage? = nil
     ) {
         self.id = id
         self.name = name
@@ -141,6 +211,21 @@ public struct ConfigProfile: Codable, Sendable, Identifiable, Equatable {
         self.groupCount = groupCount
         self.ruleCount = ruleCount
         self.isYaml = isYaml
+        self.subscriptionUsage = subscriptionUsage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.sourceUrl = try c.decodeIfPresent(String.self, forKey: .sourceUrl)
+        self.rawContent = try c.decode(String.self, forKey: .rawContent)
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? Int64(Date().timeIntervalSince1970 * 1000)
+        self.proxyCount = try c.decodeIfPresent(Int.self, forKey: .proxyCount) ?? 0
+        self.groupCount = try c.decodeIfPresent(Int.self, forKey: .groupCount) ?? 0
+        self.ruleCount = try c.decodeIfPresent(Int.self, forKey: .ruleCount) ?? 0
+        self.isYaml = try c.decodeIfPresent(Bool.self, forKey: .isYaml) ?? false
+        self.subscriptionUsage = try c.decodeIfPresent(SubscriptionUsage.self, forKey: .subscriptionUsage)
     }
 }
 

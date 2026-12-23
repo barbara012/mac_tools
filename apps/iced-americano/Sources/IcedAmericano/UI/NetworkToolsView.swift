@@ -96,6 +96,14 @@ struct NetworkToolsView: View {
                     if let matched = ruleTestResult {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundStyle(BrandColors.accentGreen)
+                        if matched.index < 0 {
+                            Text("本地覆写")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(BrandColors.accentOrange)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(BrandColors.accentOrange.opacity(0.16), in: Capsule())
+                        }
                         Text(matched.rawLine.isEmpty ? "\(matched.type),\(matched.matcher),\(matched.policy)" : matched.rawLine)
                             .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                             .textSelection(.enabled)
@@ -236,6 +244,19 @@ struct NetworkToolsView: View {
                 }
             }
             .toggleStyle(.switch)
+
+            Divider().opacity(0.35)
+
+            Toggle(isOn: Binding(get: { !state.settings.tunStrictRoute }, set: { state.setTunStrictRoute(!$0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("VPN / Docker / K8s 路由共存模式")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("关闭 TUN strict-route，避免同时开公司 VPN（WireGuard / Tailscale / WARP）或 Docker 时断联")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
         }
         .padding(18)
         .spatialPanel(cornerRadius: 22)
@@ -251,26 +272,57 @@ struct NetworkToolsView: View {
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 12) {
-                    Image(systemName: "shield.lefthalf.filled")
+                    let helperTint: Color = !state.helperStatus.installed
+                        ? BrandColors.accentOrange
+                        : (state.helperNeedsUpdate ? BrandColors.accentOrange : BrandColors.accentGreen)
+                    Image(systemName: state.helperNeedsUpdate ? "arrow.triangle.2.circlepath.circle.fill" : "shield.lefthalf.filled")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(state.helperStatus.installed ? BrandColors.accentGreen : BrandColors.accentOrange)
+                        .foregroundStyle(helperTint)
                         .frame(width: 40, height: 40)
                         .background(
-                            (state.helperStatus.installed ? BrandColors.accentGreen : BrandColors.accentOrange).opacity(0.15),
+                            helperTint.opacity(0.15),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(state.helperStatus.installed ? "已就绪 · v\(state.helperStatus.version)" : "尚未安装")
-                            .font(.system(size: 14, weight: .bold))
-                        Text(state.helperStatus.installed ? "后续开关 TUN 无需再输密码" : "一次性 Touch ID 授权，接管终端与全系统流量")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        Text(
+                            !state.helperStatus.installed
+                                ? "尚未安装"
+                                : (state.helperNeedsUpdate ? "发现新版内核 / 助手组件" : "已就绪 · v\(state.helperStatus.version)")
+                        )
+                        .font(.system(size: 14, weight: .bold))
+                        Text(
+                            !state.helperStatus.installed
+                                ? "一次性 Touch ID 授权，接管终端与全系统流量"
+                                : (state.helperNeedsUpdate ? "已安装的 /Library 特权组件与当前 App 版本不一致，建议同步升级" : "后续开关 TUN 无需再输密码")
+                        )
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                     }
                     Spacer()
                 }
 
                 HStack(spacing: 8) {
                     if state.helperStatus.installed {
+                        if state.helperNeedsUpdate {
+                            Button(installingHelper ? "正在升级…" : "一键同步升级") {
+                                installingHelper = true
+                                Task {
+                                    defer { installingHelper = false }
+                                    do {
+                                        try await state.upgradeEnhancedHelper()
+                                    } catch {
+                                        state.showToast(error.localizedDescription)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(BrandColors.accentOrange, in: Capsule())
+                            .disabled(installingHelper)
+                        }
                         Button("卸载助手") { state.uninstallEnhancedHelper() }
                             .buttonStyle(.plain)
                             .font(.system(size: 12, weight: .bold))
@@ -313,7 +365,7 @@ struct NetworkToolsView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("终端环境变量")
+                    Text("终端环境变量（含 no_proxy）")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -331,6 +383,13 @@ struct NetworkToolsView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4.5)
                         .background(BrandColors.panelRecessed(scheme), in: Capsule())
+                    Button("unset") { state.copyTerminalUnsetCommand(fish: false) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(BrandColors.accentRed)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(BrandColors.accentRed.opacity(0.12), in: Capsule())
                 }
 
                 Text(state.terminalProxyCommand(fish: false))
@@ -384,12 +443,14 @@ struct NetworkToolsView: View {
 
             Divider().opacity(0.35)
 
-            HStack(spacing: 22) {
+            HStack(spacing: 18) {
                 Toggle("菜单栏显示实时网速", isOn: Binding(get: { state.settings.showMenuBarSpeed }, set: { state.setShowMenuBarSpeed($0) }))
                     .toggleStyle(.switch)
                 Toggle("登录 macOS 时自启动", isOn: Binding(get: { state.settings.launchAtLogin }, set: { state.setLaunchAtLogin($0) }))
                     .toggleStyle(.switch)
                 Toggle("打开应用自动开启代理", isOn: Binding(get: { state.settings.autoStartCore }, set: { state.setAutoStartCore($0) }))
+                    .toggleStyle(.switch)
+                Toggle("托管订阅自动更新", isOn: Binding(get: { state.settings.autoUpdateSubscriptions }, set: { state.setAutoUpdateSubscriptions($0) }))
                     .toggleStyle(.switch)
                 Spacer()
             }
@@ -442,7 +503,8 @@ struct NetworkToolsView: View {
     }
 
     private func runRuleMatch() {
-        ruleTestResult = ConfigParser.matchDomainRule(rules: state.parsedActiveConfig.rules, input: ruleTestInput)
+        let allRules = ConfigParser.parseOverrideRules(state.localOverrides.prependRules) + state.parsedActiveConfig.rules
+        ruleTestResult = ConfigParser.matchDomainRule(rules: allRules, input: ruleTestInput)
         hasTestedRule = true
     }
 }

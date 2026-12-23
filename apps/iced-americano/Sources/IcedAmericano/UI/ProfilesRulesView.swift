@@ -13,9 +13,23 @@ struct ProfilesRulesView: View {
     @State private var subTab = 0
     @Namespace private var subTabNS
 
+    // Local Override Editor draft state
+    @State private var newRuleType = "DOMAIN-SUFFIX"
+    @State private var newRuleMatcher = ""
+    @State private var newRulePolicy = "DIRECT"
+    @State private var hostsDraft = ""
+    @State private var fakeIpDraft = ""
+    @State private var routeExcludeDraft = ""
+    @State private var skipProxyDraft = ""
+    @State private var overrideDraftsLoaded = false
+
+    private var overrideParsedRules: [ParsedRule] {
+        ConfigParser.parseOverrideRules(state.localOverrides.prependRules)
+    }
+
     private var filteredRules: [ParsedRule] {
         let q = ruleQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let rules = state.parsedActiveConfig.rules
+        let rules = overrideParsedRules + state.parsedActiveConfig.rules
         guard !q.isEmpty else { return rules }
         return rules.filter {
             $0.type.lowercased().contains(q) ||
@@ -41,8 +55,9 @@ struct ProfilesRulesView: View {
 
                     HStack(spacing: 2) {
                         subTabPill("配置 (\(state.profiles.count))", index: 0)
-                        subTabPill("规则 (\(state.parsedActiveConfig.rules.count))", index: 1)
-                        subTabPill("Host (\(state.parsedActiveConfig.hosts.count))", index: 2)
+                        subTabPill("规则 (\(overrideParsedRules.count + state.parsedActiveConfig.rules.count))", index: 1)
+                        subTabPill("本地覆写 (\(state.localOverrides.totalCount))", index: 3)
+                        subTabPill("Host (\(state.parsedActiveConfig.hosts.count + ConfigParser.parseOverrideHosts(state.localOverrides.customHosts).count))", index: 2)
                     }
                     .padding(3)
                     .nativeLiquidGlass(in: Capsule())
@@ -88,6 +103,8 @@ struct ProfilesRulesView: View {
                     profilesGrid
                 } else if subTab == 1 {
                     rulesList
+                } else if subTab == 3 {
+                    localOverrideEditor
                 } else {
                     hostsList
                 }
@@ -96,6 +113,8 @@ struct ProfilesRulesView: View {
             .padding(.top, 62)
             .padding(.bottom, 92)
         }
+        .onAppear { syncOverrideDraftsFromState() }
+        .onChange(of: state.localOverrides) { _, _ in syncOverrideDraftsFromState() }
         .sheet(isPresented: $showImportSheet) {
             ImportProfileSheet(
                 onImportUrl: { url, name in
@@ -225,6 +244,10 @@ struct ProfilesRulesView: View {
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
+
+                        if let usage = profile.subscriptionUsage, (usage.totalBytes > 0 || usage.expireTimestamp != nil) {
+                            subscriptionUsageBar(usage)
+                        }
                     }
                     .padding(18)
                 }
@@ -261,10 +284,53 @@ struct ProfilesRulesView: View {
         .background(BrandColors.panelRecessed(scheme), in: Capsule())
     }
 
+    private func subscriptionUsageBar(_ usage: SubscriptionUsage) -> some View {
+        let ratio = usage.usedRatio
+        let barTint: Color = ratio > 0.9 ? BrandColors.accentRed : (ratio > 0.75 ? BrandColors.accentOrange : BrandColors.accentBlue)
+        return VStack(alignment: .leading, spacing: 5) {
+            if usage.totalBytes > 0 {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(BrandColors.panelRecessed(scheme))
+                        Capsule()
+                            .fill(barTint)
+                            .frame(width: max(4, geo.size.width * CGFloat(ratio)))
+                    }
+                }
+                .frame(height: 5)
+            }
+            HStack(spacing: 8) {
+                if usage.totalBytes > 0 {
+                    Text("已用 \(Formatters.formatBytes(usage.usedBytes)) / \(Formatters.formatBytes(usage.totalBytes))")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let exp = Formatters.formatExpiry(usage.expireTimestamp) {
+                    Text(exp)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(exp.contains("已到期") ? BrandColors.accentRed : .secondary)
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+
     private var rulesList: some View {
         LazyVStack(spacing: 6) {
             ForEach(filteredRules) { rule in
+                let isOverride = rule.index < 0
                 HStack(spacing: 10) {
+                    if isOverride {
+                        Text("覆写")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(BrandColors.accentOrange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(BrandColors.accentOrange.opacity(0.16), in: Capsule())
+                    }
                     Text(rule.type)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -283,19 +349,250 @@ struct ProfilesRulesView: View {
         }
     }
 
+    private var availablePolicies: [String] {
+        var list = ["DIRECT", "REJECT"]
+        for g in state.proxyGroups where !list.contains(g.name) {
+            list.append(g.name)
+        }
+        return list
+    }
+
+    private var localOverrideEditor: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Header banner + one-click dev coexistence preset
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("持久化本地覆写层")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                    Text("独立保存在 local_overrides.json，每次刷新远程订阅永不丢失；置顶规则优先级高于原始配置。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    state.applyDevCoexistencePreset()
+                } label: {
+                    Label("填入 VPN / Docker 共存预设", systemImage: "wand.and.stars")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(BrandColors.accentBlue)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(BrandColors.accentBlue.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
+            }
+            .padding(16)
+            .spatialPanel(cornerRadius: 18)
+
+            // Quick Prepend Rule Builder
+            VStack(alignment: .leading, spacing: 10) {
+                Text("置顶分流规则（按顺序最先匹配）")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    Picker("", selection: $newRuleType) {
+                        Text("DOMAIN-SUFFIX").tag("DOMAIN-SUFFIX")
+                        Text("DOMAIN").tag("DOMAIN")
+                        Text("DOMAIN-KEYWORD").tag("DOMAIN-KEYWORD")
+                        Text("IP-CIDR").tag("IP-CIDR")
+                        Text("PROCESS-NAME").tag("PROCESS-NAME")
+                    }
+                    .labelsHidden()
+                    .frame(width: 148)
+
+                    TextField(
+                        newRuleType == "IP-CIDR" ? "例如 10.200.0.0/16" : (newRuleType == "PROCESS-NAME" ? "例如 Docker 或 curl" : "例如 git.corp.com 或 openai.com"),
+                        text: $newRuleMatcher
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .onSubmit { addQuickOverrideRule() }
+
+                    Picker("", selection: $newRulePolicy) {
+                        ForEach(availablePolicies, id: \.self) { p in
+                            Text(p).tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 145)
+
+                    Button("添加") { addQuickOverrideRule() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(BrandColors.accentBlue, in: Capsule())
+                        .disabled(newRuleMatcher.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if state.localOverrides.prependRules.isEmpty {
+                    Text("尚未添加置顶规则。你也可以在「流量雷达」点击任意请求一键加入。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.vertical, 6)
+                } else {
+                    VStack(spacing: 5) {
+                        ForEach(Array(state.localOverrides.prependRules.enumerated()), id: \.offset) { idx, line in
+                            HStack(spacing: 10) {
+                                Text("#\(idx + 1)")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 24, alignment: .leading)
+                                Text(line)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button {
+                                    state.removeOverrideRule(at: idx)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(BrandColors.accentRed)
+                                        .frame(width: 26, height: 26)
+                                        .background(BrandColors.accentRed.opacity(0.12), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .spatialPanel(cornerRadius: 18)
+
+            // 2x2 Network Coexistence & Hosts Overrides
+            HStack(alignment: .top, spacing: 14) {
+                overrideListBox(
+                    title: "自定义 Hosts（每行一条 domain = ip）",
+                    placeholder: "git.internal.corp = 10.0.1.5",
+                    text: $hostsDraft
+                )
+                overrideListBox(
+                    title: "Fake-IP 过滤域名（跳过 Fake-IP，返回真实解析）",
+                    placeholder: "*.corp\n*.internal\nhost.docker.internal",
+                    text: $fakeIpDraft
+                )
+            }
+
+            HStack(alignment: .top, spacing: 14) {
+                overrideListBox(
+                    title: "TUN 排除网段（不走 TUN，避免抢占公司 VPN/K8s）",
+                    placeholder: "10.200.0.0/16\n172.30.0.0/16",
+                    text: $routeExcludeDraft
+                )
+                overrideListBox(
+                    title: "系统代理 & 终端 no_proxy 绕过域名/网段",
+                    placeholder: "*.internal\n*.corp\nhost.docker.internal",
+                    text: $skipProxyDraft
+                )
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    saveOverrideTextDrafts()
+                } label: {
+                    Label("保存覆写并热重载", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .background(BrandColors.accentBlue, in: Capsule())
+                }
+                .buttonStyle(TactileScaleButtonStyle(scale: 0.95))
+            }
+        }
+    }
+
+    private func overrideListBox(title: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.secondary)
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(height: 108)
+                if text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity)
+        .spatialPanel(cornerRadius: 18)
+    }
+
+    private func addQuickOverrideRule() {
+        let matcher = newRuleMatcher.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !matcher.isEmpty else { return }
+        let suffix = newRuleType == "IP-CIDR" ? ",no-resolve" : ""
+        let rule = "\(newRuleType),\(matcher),\(newRulePolicy)\(suffix)"
+        state.addOverrideRule(rule)
+        newRuleMatcher = ""
+    }
+
+    private func syncOverrideDraftsFromState() {
+        hostsDraft = state.localOverrides.customHosts.joined(separator: "\n")
+        fakeIpDraft = state.localOverrides.extraFakeIpFilters.joined(separator: "\n")
+        routeExcludeDraft = state.localOverrides.extraRouteExcludes.joined(separator: "\n")
+        skipProxyDraft = state.localOverrides.extraSkipProxy.joined(separator: "\n")
+        overrideDraftsLoaded = true
+    }
+
+    private func saveOverrideTextDrafts() {
+        func splitLines(_ s: String) -> [String] {
+            s.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        }
+        var updated = state.localOverrides
+        updated.customHosts = splitLines(hostsDraft)
+        updated.extraFakeIpFilters = splitLines(fakeIpDraft)
+        updated.extraRouteExcludes = splitLines(routeExcludeDraft)
+        updated.extraSkipProxy = splitLines(skipProxyDraft)
+        state.saveLocalOverrides(updated, toast: "本地覆写已保存并生效")
+    }
+
     private var hostsList: some View {
-        Group {
-            if state.parsedActiveConfig.hosts.isEmpty {
+        let overrideHosts = ConfigParser.parseOverrideHosts(state.localOverrides.customHosts)
+        let allHosts = overrideHosts + state.parsedActiveConfig.hosts
+        return Group {
+            if allHosts.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "server.rack").font(.system(size: 32)).foregroundStyle(.tertiary)
                     Text("当前配置没有自定义 Host 映射").font(.system(size: 14, weight: .bold))
-                    Text("可在配置源码的 [Host] 段中添加 domain = ip 映射").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("可在「本地覆写」页或配置源码的 [Host] 段中添加 domain = ip 映射").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 260)
             } else {
                 LazyVStack(spacing: 6) {
-                    ForEach(state.parsedActiveConfig.hosts) { h in
-                        HStack {
+                    ForEach(Array(allHosts.enumerated()), id: \.offset) { idx, h in
+                        HStack(spacing: 8) {
+                            if idx < overrideHosts.count {
+                                Text("覆写")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(BrandColors.accentOrange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(BrandColors.accentOrange.opacity(0.16), in: Capsule())
+                            }
                             Text(h.domain).font(.system(size: 13, weight: .semibold, design: .monospaced)).textSelection(.enabled)
                             Spacer()
                             Text(h.value).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(BrandColors.accentBlue).textSelection(.enabled)
@@ -349,9 +646,12 @@ private struct ImportProfileSheet: View {
                 TextField("粘贴托管配置 / 订阅链接 (https://...)", text: $url)
                     .textFieldStyle(.roundedBorder)
             } else {
+                Text("支持 Surge .conf、Clash YAML、Base64 订阅，或直接粘贴 vless:// / hy2:// / trojan:// / ss:// / vmess:// 单节点链接")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
                 TextEditor(text: $raw)
                     .font(.system(size: 12, design: .monospaced))
-                    .frame(height: 220)
+                    .frame(height: 210)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
