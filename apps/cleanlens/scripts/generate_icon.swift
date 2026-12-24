@@ -142,13 +142,14 @@ func renderIconPNG(size: Int) -> Data? {
     return data as Data
 }
 
-// Apple ICNS multi-resolution PNG chunk table (compact, deduplicated up to 512px)
+// Official modern Apple ICNS PNG chunk table (avoids legacy icp4/icp5/icp6 corrupted in macOS 26/27 IconServices)
 let entries: [(osType: String, px: Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("icp6", 64),
+    ("ic11", 32),
+    ("ic12", 64),
     ("ic07", 128),
+    ("ic13", 256),
     ("ic08", 256),
+    ("ic14", 512),
     ("ic09", 512)
 ]
 

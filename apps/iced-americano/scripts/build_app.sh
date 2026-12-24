@@ -94,17 +94,23 @@ func renderIconPNG(px: Int) -> Data {
 }
 
 let chunks: [(String, Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("icp6", 64),
+    ("ic11", 32),
+    ("ic12", 64),
     ("ic07", 128),
+    ("ic13", 256),
     ("ic08", 256),
+    ("ic14", 512),
     ("ic09", 512),
 ]
 
+var pngCache: [Int: Data] = [:]
 var body = Data()
 for (ostype, px) in chunks {
-    let png = renderIconPNG(px: px)
+    let png = pngCache[px] ?? {
+        let rendered = renderIconPNG(px: px)
+        pngCache[px] = rendered
+        return rendered
+    }()
     body.append(contentsOf: ostype.utf8)
     var len = UInt32(png.count + 8).bigEndian
     body.append(Data(bytes: &len, count: 4))

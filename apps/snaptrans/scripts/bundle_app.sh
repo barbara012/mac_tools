@@ -37,7 +37,13 @@ echo "==> Stripping local symbols..."
 strip -u -r "$APP_DIR/Contents/MacOS/SnapTrans" 2>/dev/null || strip "$APP_DIR/Contents/MacOS/SnapTrans"
 
 echo "==> Generating macOS .icns app icon..."
-swift "$PROJECT_DIR/scripts/generate_icon.swift" "$APP_DIR/Contents/Resources/AppIcon.icns"
+swift "$PROJECT_DIR/scripts/generate_icon.swift" \
+    "$PROJECT_DIR/assets/app_icon.jpg" \
+    "$APP_DIR/Contents/Resources/AppIcon.icns"
+
+if [ -f "$PROJECT_DIR/assets/app_icon.jpg" ]; then
+    cp "$PROJECT_DIR/assets/app_icon.jpg" "$APP_DIR/Contents/Resources/app_icon.jpg"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,9 +67,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.1</string>
+    <string>1.0.2</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>

@@ -154,14 +154,15 @@ func renderIconPNG(size: Int) -> Data? {
     return out as Data
 }
 
-// Assemble macOS .icns container directly without duplicate Retina/1x PNGs.
-// 512x512 (ic09) provides crisp 2x Retina rendering up to 256pt (Dock/Launchpad/Spotlight max out at 128pt).
+// Assemble macOS .icns container using official modern Apple PNG chunk tags (ic11/ic12/ic07/ic13/ic08/ic14/ic09).
+// Avoids legacy icp4/icp5/icp6 which macOS 26/27 IconServices misdecodes as raw pixel noise at 32/64px.
 let entries: [(String, Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("icp6", 64),
+    ("ic11", 32),
+    ("ic12", 64),
     ("ic07", 128),
+    ("ic13", 256),
     ("ic08", 256),
+    ("ic14", 512),
     ("ic09", 512)
 ]
 

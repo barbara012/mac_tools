@@ -5,151 +5,88 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-guard CommandLine.arguments.count >= 2 else {
-    fputs("Usage: generate_icon.swift <output_icns_path> [preview_png_path]\n", stderr)
+guard CommandLine.arguments.count >= 3 else {
+    fputs("Usage: generate_icon.swift <src_image_path> <output_icns_path> [preview_png_path]\n", stderr)
     exit(1)
 }
 
-let icnsURL = URL(fileURLWithPath: CommandLine.arguments[1])
-let previewURL: URL? = CommandLine.arguments.count >= 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil
+let srcURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let icnsURL = URL(fileURLWithPath: CommandLine.arguments[2])
+let previewURL: URL? = CommandLine.arguments.count >= 4 ? URL(fileURLWithPath: CommandLine.arguments[3]) : nil
+
+guard let srcImg = NSImage(contentsOf: srcURL),
+      let cgSrc = srcImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    fputs("Failed to load source icon image at \(srcURL.path)\n", stderr)
+    exit(1)
+}
 
 func renderIconPNG(size: Int) -> Data? {
     let s = CGFloat(size)
-    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+    guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
           let ctx = CGContext(
               data: nil,
               width: size,
               height: size,
               bitsPerComponent: 8,
               bytesPerRow: 0,
-              space: colorSpace,
+              space: cs,
               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
           ) else { return nil }
 
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
     ctx.interpolationQuality = .high
+    ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
 
-    let inset = s * 0.095
+    let inset = s * 0.098
     let rect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let radius = rect.width * 0.225
+    let radius = rect.width * 0.224
     let squircle = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
-    // Soft outer drop shadow
+    // Soft Apple-spec drop shadow
     ctx.saveGState()
     ctx.setShadow(
-        offset: CGSize(width: 0, height: -s * 0.018),
-        blur: s * 0.04,
-        color: CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.34])!
+        offset: CGSize(width: 0, height: -s * 0.014),
+        blur: s * 0.034,
+        color: CGColor(colorSpace: cs, components: [0, 0, 0, 0.32])!
     )
     ctx.addPath(squircle)
-    ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.05, 0.14, 0.34, 1.0])!)
+    ctx.setFillColor(CGColor(colorSpace: cs, components: [0.06, 0.08, 0.14, 1.0])!)
     ctx.fillPath()
     ctx.restoreGState()
 
+    // Draw full-bleed source artwork clipped cleanly to squircle
     ctx.saveGState()
     ctx.addPath(squircle)
     ctx.clip()
+    ctx.draw(cgSrc, in: rect)
 
-    // Deep Cobalt -> Glacial Electric Blue spatial gradient
-    let bgColors = [
-        CGColor(colorSpace: colorSpace, components: [0.06, 0.42, 0.96, 1.0])!,
-        CGColor(colorSpace: colorSpace, components: [0.04, 0.24, 0.66, 1.0])!,
-        CGColor(colorSpace: colorSpace, components: [0.04, 0.11, 0.28, 1.0])!
-    ] as CFArray
-    if let grad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.55, 1.0]) {
-        ctx.drawLinearGradient(
-            grad,
-            start: CGPoint(x: rect.minX, y: rect.maxY),
-            end: CGPoint(x: rect.maxX, y: rect.minY),
-            options: []
-        )
-    }
-
-    // Subtle cyan radial glow
-    let auraColors = [
-        CGColor(colorSpace: colorSpace, components: [0.22, 0.88, 1.0, 0.36])!,
-        CGColor(colorSpace: colorSpace, components: [0.22, 0.88, 1.0, 0.0])!
-    ] as CFArray
-    if let aura = CGGradient(colorsSpace: colorSpace, colors: auraColors, locations: [0.0, 1.0]) {
-        let center = CGPoint(x: s * 0.34, y: s * 0.68)
-        ctx.drawRadialGradient(aura, startCenter: center, startRadius: 0, endCenter: center, endRadius: s * 0.44, options: [])
-    }
-
-    // Precision screenshot viewfinder corner brackets (white translucent)
-    let vfInset = s * 0.225
-    let vfRect = CGRect(x: vfInset, y: vfInset, width: s - vfInset * 2, height: s - vfInset * 2)
-    let arm = s * 0.11
-    let cornerR = s * 0.045
-    let strokeW = max(1.5, s * 0.032)
-
-    ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.92])!)
-    ctx.setLineWidth(strokeW)
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-
-    func drawCorner(x: CGFloat, y: CGFloat, dx: CGFloat, dy: CGFloat) {
-        let p = CGMutablePath()
-        p.move(to: CGPoint(x: x + dx * arm, y: y))
-        p.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + dy * arm), radius: cornerR)
-        p.addLine(to: CGPoint(x: x, y: y + dy * arm))
-        ctx.addPath(p)
-        ctx.strokePath()
-    }
-    drawCorner(x: vfRect.minX, y: vfRect.maxY, dx: 1, dy: -1)
-    drawCorner(x: vfRect.maxX, y: vfRect.maxY, dx: -1, dy: -1)
-    drawCorner(x: vfRect.minX, y: vfRect.minY, dx: 1, dy: 1)
-    drawCorner(x: vfRect.maxX, y: vfRect.minY, dx: -1, dy: 1)
-
-    // Center crisp bilingual glyph "文" (top-left) -> "A" (bottom-right) rendered via NSGraphicsContext
-    NSGraphicsContext.saveGraphicsState()
-    let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-    NSGraphicsContext.current = nsCtx
-
-    let zhFont = NSFont.systemFont(ofSize: s * 0.24, weight: .bold)
-    let zhAttrs: [NSAttributedString.Key: Any] = [
-        .font: zhFont,
-        .foregroundColor: NSColor.white
-    ]
-    let zhStr = NSAttributedString(string: "文", attributes: zhAttrs)
-    let zhSize = zhStr.size()
-    zhStr.draw(at: CGPoint(x: s * 0.405 - zhSize.width * 0.5, y: s * 0.565 - zhSize.height * 0.5))
-
-    let enFont = NSFont.systemFont(ofSize: s * 0.23, weight: .heavy)
-    let enAttrs: [NSAttributedString.Key: Any] = [
-        .font: enFont,
-        .foregroundColor: NSColor(calibratedRed: 0.48, green: 0.96, blue: 1.0, alpha: 1.0)
-    ]
-    let enStr = NSAttributedString(string: "A", attributes: enAttrs)
-    let enSize = enStr.size()
-    enStr.draw(at: CGPoint(x: s * 0.61 - enSize.width * 0.5, y: s * 0.415 - enSize.height * 0.5))
-
-    NSGraphicsContext.restoreGraphicsState()
-
-    // Subtle glass rim highlight
+    // Subtle luminous glass rim highlight
     ctx.addPath(squircle)
-    ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.22])!)
+    ctx.setStrokeColor(CGColor(colorSpace: cs, components: [1.0, 1.0, 1.0, 0.16])!)
     ctx.setLineWidth(max(1.0, s * 0.008))
     ctx.strokePath()
-
     ctx.restoreGState()
 
-    guard let image = ctx.makeImage() else { return nil }
+    guard let outImg = ctx.makeImage() else { return nil }
     let out = NSMutableData()
     guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
         return nil
     }
-    CGImageDestinationAddImage(dest, image, nil)
+    CGImageDestinationAddImage(dest, outImg, nil)
     guard CGImageDestinationFinalize(dest) else { return nil }
     return out as Data
 }
 
+// Official modern Apple ICNS PNG chunk tags ONLY (ic11/ic12/ic07/ic13/ic08/ic14/ic09).
+// Avoids legacy icp4/icp5/icp6 which macOS 26/27 IconServices misdecodes as raw pixel noise at 32/64px!
 let entries: [(String, Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("icp6", 64),
+    ("ic11", 32),
+    ("ic12", 64),
     ("ic07", 128),
+    ("ic13", 256),
     ("ic08", 256),
+    ("ic14", 512),
     ("ic09", 512)
 ]
 
