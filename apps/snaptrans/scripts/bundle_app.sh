@@ -89,8 +89,17 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-echo "==> Ad-hoc signing SnapTrans.app..."
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -p codesigning 2>/dev/null | awk -F'"' '/MacTools Local Signer/{print $2; exit}' || true)"
+fi
+if [ -n "$SIGN_ID" ]; then
+    echo "==> Signing SnapTrans.app with identity: $SIGN_ID..."
+    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+else
+    echo "==> Ad-hoc signing SnapTrans.app..."
+    codesign --force --deep --sign - "$APP_DIR"
+fi
 codesign --verify --deep --strict "$APP_DIR"
 
 echo "==> Done! Bundle ready at: $APP_DIR"
