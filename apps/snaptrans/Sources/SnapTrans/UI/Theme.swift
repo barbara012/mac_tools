@@ -1,56 +1,128 @@
 import AppKit
 import SwiftUI
 
+/// Disciplined native macOS palette: crisp monochrome chrome + a single restrained sapphire accent.
+/// Status colors are reserved strictly for live health dots and destructive hover states.
 enum SnapTheme {
-    static let accentBlue = Color(red: 0.06, green: 0.54, blue: 1.0)
-    static let accentCyan = Color(red: 0.16, green: 0.78, blue: 0.96)
-    static let accentGreen = Color(red: 0.18, green: 0.84, blue: 0.45)
-    static let accentOrange = Color(red: 1.0, green: 0.62, blue: 0.10)
-    static let accentRed = Color(red: 1.0, green: 0.30, blue: 0.26)
-    static let accentPurple = Color(red: 0.68, green: 0.38, blue: 0.98)
+    static let accent = Color(red: 0.04, green: 0.48, blue: 1.0)
+    static let statusReady = Color(red: 0.16, green: 0.78, blue: 0.42)
+    static let statusWarn = Color(red: 0.92, green: 0.56, blue: 0.08)
+    static let statusError = Color(red: 0.92, green: 0.24, blue: 0.22)
 
-    static func surface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.92) : Color.white.opacity(0.92)
+    /// Elevated card surface with crisp contrast in both Light (ceramic white) and Dark (obsidian glass) modes.
+    static func cardFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.74)
     }
 
-    static func recessed(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)
+    /// Subtle inset input / well surface.
+    static func wellFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.045)
     }
 
-    static func pill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+    /// Hover row highlight matching native macOS menu / Control Center vibrancy.
+    static func hoverFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
     }
 
-    static func hairline(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+    /// Segmented control track background.
+    static func trackFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.065)
     }
 
-    static var primaryGradient: LinearGradient {
-        LinearGradient(
-            colors: [accentBlue, Color(red: 0.02, green: 0.38, blue: 0.92)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+    /// Active segmented thumb (pure elevated white in Light mode, luminous translucent in Dark mode).
+    static func thumbFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.96)
+    }
+
+    /// Crisp 0.5pt hairline stroke.
+    static func stroke(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.085)
+    }
+
+    /// Floating HUD window backdrop (clean, legible contrast without double-layer washout).
+    static func hudBackdrop(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.105, green: 0.112, blue: 0.132).opacity(0.90)
+            : Color(red: 0.965, green: 0.970, blue: 0.980).opacity(0.92)
+    }
+
+    /// Settings canvas background.
+    static func settingsCanvas(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.095, green: 0.100, blue: 0.115)
+            : Color(red: 0.955, green: 0.960, blue: 0.972)
     }
 }
 
 struct TactileScaleButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.95
+    var scale: CGFloat = 0.96
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .animation(.spring(response: 0.20, dampingFraction: 0.68), value: configuration.isPressed)
+            .animation(.spring(response: 0.18, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 
-extension View {
-    @ViewBuilder
-    func glassSurface<S: Shape>(in shape: S) -> some View {
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            self.background(.ultraThinMaterial, in: shape)
+struct SnapAppIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size)
+    }
+}
+
+/// Crisp keycap badge (monochrome, native macOS shortcut style).
+struct KeycapBadge: View {
+    let text: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.62))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(SnapTheme.stroke(scheme), lineWidth: 0.5)
+            )
+    }
+}
+
+/// Subtle ghost icon button with circular hover fill.
+struct GhostIconButton: View {
+    let icon: String
+    var tint: Color = .secondary
+    var size: CGFloat = 24
+    var iconSize: CGFloat = 11.5
+    var helpText: String = ""
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .medium))
+                .foregroundStyle(hovered ? .primary : tint)
+                .frame(width: size, height: size)
+                .background(
+                    Circle().fill(hovered ? SnapTheme.hoverFill(scheme) : Color.clear)
+                )
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(helpText)
     }
 }

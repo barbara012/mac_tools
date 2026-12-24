@@ -8,14 +8,13 @@ struct SnapTransLauncher {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        // Pure menu bar agent (zero Dock clutter, zero idle overhead)
         app.setActivationPolicy(.accessory)
         app.run()
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private var state: AppState!
     private var panelController: FloatingPanelController!
     private var statusItem: NSStatusItem!
@@ -23,7 +22,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Single-instance guard
         let bundleId = Bundle.main.bundleIdentifier ?? "com.snaptrans.mac"
         let myPid = ProcessInfo.processInfo.processIdentifier
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
@@ -61,7 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            let img = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: "SnapTrans")
+            let symCfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+            let img = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "SnapTrans")?.withSymbolConfiguration(symCfg)
             img?.isTemplate = true
             btn.image = img
             btn.action = #selector(toggleMenuPopover)
@@ -72,14 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = true
-        pop.contentViewController = NSHostingController(
-            rootView: MenuBarView(
-                state: state,
-                onClosePopover: { [weak self] in self?.popover.performClose(nil) },
-                onOpenSettings: { [weak self] in self?.openSettings() },
-                onQuit: { NSApp.terminate(nil) }
-            )
-        )
+        pop.delegate = self
         self.popover = pop
     }
 
@@ -88,9 +80,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            // Mount SwiftUI popover lazily on demand & release on close for 0.0% idle CPU
+            let hosting = NSHostingController(
+                rootView: MenuBarView(
+                    state: state,
+                    onClosePopover: { [weak self] in self?.popover.performClose(nil) },
+                    onOpenSettings: { [weak self] in self?.openSettings() },
+                    onQuit: { NSApp.terminate(nil) }
+                )
+            )
+            hosting.sizingOptions = [.preferredContentSize]
+            popover.contentViewController = hosting
             popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
     }
 
     func openSettings() {
@@ -103,7 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let hosting = NSHostingController(rootView: SettingsView(state: state))
         let win = NSWindow(contentViewController: hosting)
         win.title = "SnapTrans 设置"
-        win.styleMask = [.titled, .closable, .miniaturizable]
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
         win.center()
         win.delegate = self
@@ -130,7 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
-        // Edit Menu ensures Cmd+C/V/X/A/Z work inside TextFields, SecureFields, and TextEditors
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "编辑")
         editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")

@@ -40,7 +40,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         let p = ensurePanel()
         let panelSize = p.frame.size
 
-        // If already visible and pinned, keep current user-placed position
         if !(p.isVisible && state.isPinned) {
             let mouse = NSEvent.mouseLocation
             let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
@@ -49,7 +48,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             var originX = mouse.x - panelSize.width * 0.5
             var originY = mouse.y - panelSize.height - 18
 
-            // If cursor is near the bottom edge, place panel above cursor
             if originY < visible.minY + 14 {
                 originY = mouse.y + 20
             }
@@ -80,6 +78,34 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private func ensurePanel() -> KeyableFloatingPanel {
         if let existing = panel { return existing }
 
+        let p = KeyableFloatingPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 468, height: 410),
+            styleMask: [.borderless, .nonactivatingPanel, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.isMovableByWindowBackground = true
+        p.minSize = NSSize(width: 390, height: 270)
+        p.maxSize = NSSize(width: 760, height: 760)
+        p.delegate = self
+        p.onEscape = { [weak self] in self?.dismiss() }
+
+        // Native NSVisualEffectView (.popover) for genuine crisp Apple vibrancy without washed-out double layers
+        let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 468, height: 410))
+        effectView.material = .popover
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 16
+        effectView.layer?.cornerCurve = .continuous
+        effectView.layer?.masksToBounds = true
+        effectView.autoresizingMask = [.width, .height]
+
         let rootView = TranslatorPopupView(
             state: state,
             onClose: { [weak self] in self?.dismiss() },
@@ -91,23 +117,13 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             }
         )
         let hosting = NSHostingController(rootView: rootView)
-        let p = KeyableFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 470, height: 420),
-            styleMask: [.borderless, .nonactivatingPanel, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        p.contentViewController = hosting
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = true
-        p.level = .floating
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        p.isMovableByWindowBackground = true
-        p.minSize = NSSize(width: 390, height: 280)
-        p.maxSize = NSSize(width: 780, height: 780)
-        p.delegate = self
-        p.onEscape = { [weak self] in self?.dismiss() }
+        hosting.view.frame = effectView.bounds
+        hosting.view.autoresizingMask = [.width, .height]
+        hosting.view.wantsLayer = true
+        hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
+        effectView.addSubview(hosting.view)
+
+        p.contentView = effectView
         self.panel = p
         return p
     }
@@ -127,12 +143,10 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
                 return nil
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            // Cmd+Return -> re-translate
             if event.keyCode == 36 && flags == .command {
                 self.state.retranslate(forceVisionDirect: false)
                 return nil
             }
-            // Cmd+Shift+C -> copy primary translated result
             if event.keyCode == 8 && flags == [.command, .shift] {
                 self.state.copyPrimaryResult()
                 return nil

@@ -8,38 +8,99 @@ struct MenuBarView: View {
     let onQuit: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @State private var hoveredAction: String? = nil
+    @State private var hoveredFooter: String? = nil
+    @Namespace private var promptNS
+
+    private var shortPromptTitle: (PromptPreset) -> String = { preset in
+        switch preset.id {
+        case "accurate": return "精准"
+        case "tech": return "技术"
+        case "polish": return "润色"
+        case "dictionary": return "词典"
+        default: return String(preset.name.prefix(3))
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 8) {
-                Image(systemName: "text.viewfinder")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(SnapTheme.primaryGradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            // 1. Refined Header: Real App Icon + Title + Clickable Engine Switcher
+            HStack(spacing: 9) {
+                SnapAppIcon(size: 30)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("SnapTrans")
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                    Text("\(state.activeProviders.map(\.name).joined(separator: " · "))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+
+                    Menu {
+                        ForEach(state.config.providers) { p in
+                            Button {
+                                switchSingleProvider(p.id)
+                            } label: {
+                                let active = state.activeProviders.contains(where: { $0.id == p.id })
+                                if active {
+                                    Label(p.name, systemImage: "checkmark")
+                                } else {
+                                    Text(p.name)
+                                }
+                            }
+                            .disabled(!p.isConfigured)
+                        }
+                        Divider()
+                        Button("配置引擎与 API Key…") {
+                            onClosePopover()
+                            onOpenSettings()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(SnapTheme.statusReady)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(activeEngineSummary)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
-                Spacer()
+
+                Spacer(minLength: 6)
+
+                // Screenshot mode quick toggle pill
+                Button {
+                    state.config.screenshotMode = (state.config.screenshotMode == .visionOCRThenLLM)
+                        ? .multimodalDirect
+                        : .visionOCRThenLLM
+                    state.saveConfig()
+                } label: {
+                    Text(state.config.screenshotMode == .visionOCRThenLLM ? "OCR" : "Vision")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(SnapTheme.trackFill(scheme))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(state.config.screenshotMode == .visionOCRThenLLM
+                      ? "当前截屏使用 Apple Vision OCR（点击切为多模态识图直译）"
+                      : "当前截屏使用多模态识图直译（点击切为 Apple Vision OCR）")
             }
             .padding(.horizontal, 12)
             .padding(.top, 11)
             .padding(.bottom, 9)
 
-            Divider().opacity(0.3)
+            Divider().opacity(0.28)
 
-            // Primary Two Core Actions
-            VStack(spacing: 4) {
-                actionRow(
-                    icon: "text.viewfinder",
-                    tint: SnapTheme.accentBlue,
+            // 2. Crisp Monochrome Action Rows with Smooth Hover Highlight
+            VStack(spacing: 2) {
+                menuActionRow(
+                    id: "shot",
+                    icon: "viewfinder",
                     title: "截屏翻译",
                     shortcut: state.config.screenshotHotkey.displayString
                 ) {
@@ -49,9 +110,9 @@ struct MenuBarView: View {
                     }
                 }
 
-                actionRow(
-                    icon: "text.cursor",
-                    tint: SnapTheme.accentGreen,
+                menuActionRow(
+                    id: "sel",
+                    icon: "character.cursor.ibeam",
                     title: "划词 / 复制翻译",
                     shortcut: state.config.selectionHotkey.displayString
                 ) {
@@ -61,123 +122,170 @@ struct MenuBarView: View {
                     }
                 }
 
-                actionRow(
+                menuActionRow(
+                    id: "clip",
                     icon: "doc.on.clipboard",
-                    tint: SnapTheme.accentPurple,
-                    title: "翻译当前剪贴板",
+                    title: "翻译剪贴板",
                     shortcut: state.config.clipboardHotkey.displayString
                 ) {
                     onClosePopover()
                     state.triggerClipboardTranslate()
                 }
 
-                actionRow(
-                    icon: "keyboard",
-                    tint: SnapTheme.accentOrange,
-                    title: "手动输入翻译",
+                menuActionRow(
+                    id: "manual",
+                    icon: "square.and.pencil",
+                    title: "输入翻译…",
                     shortcut: ""
                 ) {
                     onClosePopover()
                     state.openManualInput()
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
 
-            Divider().opacity(0.3)
+            Divider().opacity(0.28)
 
-            // Quick Prompt Preset Bar
+            // 3. Single-Row Native Segmented Capsule for Prompt Preset (Zero Color Noise!)
             VStack(alignment: .leading, spacing: 5) {
-                Text("当前场景 Prompt")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 4)
-
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                HStack(spacing: 2) {
                     ForEach(state.config.prompts.prefix(4)) { preset in
                         let sel = state.config.activePromptId == preset.id
                         Button {
-                            state.selectPrompt(preset.id)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: preset.icon)
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(preset.name)
-                                    .font(.system(size: 11, weight: sel ? .bold : .medium))
-                                    .lineLimit(1)
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                                state.selectPrompt(preset.id)
                             }
-                            .foregroundStyle(sel ? SnapTheme.accentBlue : .primary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(sel ? SnapTheme.accentBlue.opacity(0.16) : SnapTheme.recessed(scheme))
-                            )
+                        } label: {
+                            Text(shortPromptTitle(preset))
+                                .font(.system(size: 11.5, weight: sel ? .semibold : .medium))
+                                .foregroundStyle(sel ? .primary : .secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background {
+                                    if sel {
+                                        Capsule()
+                                            .fill(SnapTheme.thumbFill(scheme))
+                                            .shadow(color: Color.black.opacity(scheme == .dark ? 0.24 : 0.09), radius: 2.5, y: 1)
+                                            .matchedGeometryEffect(id: "prompt_pill", in: promptNS)
+                                    }
+                                }
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(2.5)
+                .background(Capsule().fill(SnapTheme.trackFill(scheme)))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
 
-            Divider().opacity(0.3)
+            Divider().opacity(0.28)
 
-            // Footer
-            HStack(spacing: 6) {
+            // 4. Clean Borderless Footer Bar (Native macOS Menu Polish)
+            HStack(spacing: 4) {
                 Button {
                     onClosePopover()
                     onOpenSettings()
                 } label: {
-                    Label("引擎与设置", systemImage: "gearshape")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(SnapTheme.recessed(scheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    HStack(spacing: 6) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text("设置…")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(hoveredFooter == "settings" ? SnapTheme.hoverFill(scheme) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(TactileScaleButtonStyle(scale: 0.95))
+                .buttonStyle(.plain)
+                .onHover { hoveredFooter = $0 ? "settings" : (hoveredFooter == "settings" ? nil : hoveredFooter) }
 
                 Button {
                     onQuit()
                 } label: {
-                    Label("退出", systemImage: "power")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(SnapTheme.accentRed)
-                        .padding(.horizontal, 12)
+                    Text("退出")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(hoveredFooter == "quit" ? SnapTheme.statusError : .secondary)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(SnapTheme.accentRed.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(hoveredFooter == "quit" ? SnapTheme.statusError.opacity(0.11) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(TactileScaleButtonStyle(scale: 0.95))
+                .buttonStyle(.plain)
+                .onHover { hoveredFooter = $0 ? "quit" : (hoveredFooter == "quit" ? nil : hoveredFooter) }
             }
-            .padding(9)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
         }
-        .frame(width: 276)
+        .frame(width: 268)
+        .background(Color.clear)
     }
 
-    private func actionRow(icon: String, tint: Color, title: String, shortcut: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private var activeEngineSummary: String {
+        let names = state.activeProviders.map(\.name)
+        if names.count == 1 { return names[0] }
+        if names.isEmpty { return "未配置引擎" }
+        return "\(names[0]) +\(names.count - 1)"
+    }
+
+    private func switchSingleProvider(_ id: String) {
+        for i in state.config.providers.indices {
+            state.config.providers[i].enabled = (state.config.providers[i].id == id)
+        }
+        state.saveConfig()
+    }
+
+    private func menuActionRow(
+        id: String,
+        icon: String,
+        title: String,
+        shortcut: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHover = hoveredAction == id
+        return Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 24, height: 24)
-                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isHover ? .primary : .secondary)
+                    .frame(width: 18, alignment: .center)
+
                 Text(title)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary)
-                Spacer()
-                if !shortcut.isEmpty {
-                    Text(shortcut)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(SnapTheme.pill(scheme), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                Spacer(minLength: 8)
+
+                if !shortcut.isEmpty && shortcut != "未设置" {
+                    KeycapBadge(text: shortcut)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHover ? SnapTheme.hoverFill(scheme) : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoveredAction = id
+            } else if hoveredAction == id {
+                hoveredAction = nil
+            }
+        }
     }
 }
