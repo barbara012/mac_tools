@@ -38,9 +38,10 @@ public enum LanguageDetector {
         if cyrillicCount >= 3 && cyrillicCount > latinCount {
             return .ru
         }
-        // If meaningful Chinese characters exist (>= 20% of alphabetic/CJK characters), classify as Chinese
+        // If meaningful Chinese characters exist (single lone CJK char, or >= 20% of alphabetic/CJK chars), classify as Chinese
         let totalMeaningful = cjkCount + latinCount
-        if cjkCount > 0 && (cjkCount >= 2 && Double(cjkCount) / Double(max(1, totalMeaningful)) >= 0.2) {
+        if cjkCount > 0 && kanaCount == 0 && hangulCount == 0
+            && (latinCount == 0 || (cjkCount >= 2 && Double(cjkCount) / Double(max(1, totalMeaningful)) >= 0.2)) {
             let recognizer = NLLanguageRecognizer()
             recognizer.processString(trimmed)
             if recognizer.dominantLanguage == .traditionalChinese {
@@ -64,8 +65,8 @@ public enum LanguageDetector {
         }
     }
 
-    /// Resolves effective target language when `sourceLanguage == .auto`:
-    /// If detected text is already in `primaryTarget`, flips to `secondaryTarget` (e.g. CN <-> EN).
+    /// Resolves effective target language:
+    /// If source language matches `primaryTarget`, flips to `secondaryTarget` (e.g. CN <-> EN).
     public static func resolveTarget(
         for text: String,
         sourcePreference: LanguageCode,
@@ -73,12 +74,10 @@ public enum LanguageDetector {
         secondaryTarget: LanguageCode
     ) -> (detectedSource: LanguageCode, resolvedTarget: LanguageCode) {
         let detected = (sourcePreference == .auto) ? detect(text) : sourcePreference
-        if sourcePreference == .auto {
-            let sameAsPrimary = (detected == primaryTarget)
-                || (detected == .zhHant && primaryTarget == .zhHans)
-            if sameAsPrimary {
-                return (detected, secondaryTarget)
-            }
+        let sameAsPrimary = (detected == primaryTarget)
+            || (detected == .zhHant && primaryTarget == .zhHans)
+        if sameAsPrimary {
+            return (detected, secondaryTarget)
         }
         return (detected, primaryTarget)
     }

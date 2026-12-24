@@ -70,6 +70,25 @@ final class SnapTransCoreTests: XCTestCase {
         XCTAssertEqual(zh.detectedSource, .zhHans)
         XCTAssertEqual(zh.resolvedTarget, .en)
 
+        // Single Chinese character & short mixed-digit phrase should still detect Chinese -> English
+        let singleZh = LanguageDetector.resolveTarget(
+            for: "准",
+            sourcePreference: .auto,
+            primaryTarget: .zhHans,
+            secondaryTarget: .en
+        )
+        XCTAssertEqual(singleZh.detectedSource, .zhHans)
+        XCTAssertEqual(singleZh.resolvedTarget, .en)
+
+        let shortZh = LanguageDetector.resolveTarget(
+            for: "送了4个雪人",
+            sourcePreference: .auto,
+            primaryTarget: .zhHans,
+            secondaryTarget: .en
+        )
+        XCTAssertEqual(shortZh.detectedSource, .zhHans)
+        XCTAssertEqual(shortZh.resolvedTarget, .en)
+
         let en = LanguageDetector.resolveTarget(
             for: "Zero-latency streaming screenshot translator built in Swift.",
             sourcePreference: .auto,
@@ -78,6 +97,16 @@ final class SnapTransCoreTests: XCTestCase {
         )
         XCTAssertEqual(en.detectedSource, .en)
         XCTAssertEqual(en.resolvedTarget, .zhHans)
+
+        // Explicit source matching primary target should flip to secondary target
+        let explicitFlip = LanguageDetector.resolveTarget(
+            for: "hello",
+            sourcePreference: .zhHans,
+            primaryTarget: .zhHans,
+            secondaryTarget: .en
+        )
+        XCTAssertEqual(explicitFlip.detectedSource, .zhHans)
+        XCTAssertEqual(explicitFlip.resolvedTarget, .en)
 
         XCTAssertEqual(LanguageDetector.detect("これはテストです"), .ja)
         XCTAssertEqual(LanguageDetector.detect("안녕하세요 세계"), .ko)

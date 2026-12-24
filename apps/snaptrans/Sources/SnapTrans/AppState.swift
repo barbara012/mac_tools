@@ -31,8 +31,10 @@ final class AppState {
     var triggerSource: TriggerSource = .manual
     var capturedJPEGData: Data? = nil
     var capturedThumbnail: NSImage? = nil
+    var sourceLanguageOverride: LanguageCode = .auto
     var detectedSourceLanguage: LanguageCode = .auto
     var selectedTargetLanguage: LanguageCode = .zhHans
+    var isTargetLanguageLocked: Bool = false
     var isOCRRunning: Bool = false
     var ocrElapsedMs: Int? = nil
     var needsAccessibilityHint: Bool = false
@@ -59,6 +61,8 @@ final class AppState {
             loaded.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
         self.config = loaded
+        self.sourceLanguageOverride = loaded.sourceLanguage
+        self.detectedSourceLanguage = loaded.sourceLanguage
         self.selectedTargetLanguage = loaded.primaryTargetLanguage
 
         speech.onStateChange = { [weak self] speaking in
@@ -143,6 +147,8 @@ final class AppState {
             ocrElapsedMs = nil
 
             let useDirectVision = (config.screenshotMode == .multimodalDirect) && hasAnyVisionProvider
+            sourceLanguageOverride = config.sourceLanguage
+            isTargetLanguageLocked = false
             if useDirectVision {
                 triggerSource = .screenshotVision
                 sourceText = ""
@@ -235,6 +241,14 @@ final class AppState {
         isOCRRunning = false
         triggerSource = .manual
         needsAccessibilityHint = false
+        sourceLanguageOverride = config.sourceLanguage
+        isTargetLanguageLocked = false
+        if sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            detectedSourceLanguage = config.sourceLanguage
+            selectedTargetLanguage = config.primaryTargetLanguage
+        } else {
+            resolveLanguagesForCurrentText()
+        }
         onShowPopupNearCursor?()
     }
 
@@ -246,6 +260,8 @@ final class AppState {
         isOCRRunning = false
         triggerSource = source
         needsAccessibilityHint = needsAXHint
+        sourceLanguageOverride = config.sourceLanguage
+        isTargetLanguageLocked = false
         sourceText = text
 
         onShowPopupNearCursor?()
@@ -259,14 +275,24 @@ final class AppState {
     }
 
     private func resolveLanguagesForCurrentText() {
-        let (detected, target) = LanguageDetector.resolveTarget(
-            for: sourceText,
-            sourcePreference: config.sourceLanguage,
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            detectedSourceLanguage = sourceLanguageOverride
+            if !isTargetLanguageLocked {
+                selectedTargetLanguage = config.primaryTargetLanguage
+            }
+            return
+        }
+        let (detected, autoTarget) = LanguageDetector.resolveTarget(
+            for: trimmed,
+            sourcePreference: sourceLanguageOverride,
             primaryTarget: config.primaryTargetLanguage,
             secondaryTarget: config.secondaryTargetLanguage
         )
         detectedSourceLanguage = detected
-        selectedTargetLanguage = target
+        if !isTargetLanguageLocked {
+            selectedTargetLanguage = autoTarget
+        }
     }
 
     // MARK: - Streaming Translation Execution
@@ -275,6 +301,8 @@ final class AppState {
         if forceVisionDirect {
             guard capturedJPEGData != nil else { return }
             triggerSource = .screenshotVision
+        } else {
+            resolveLanguagesForCurrentText()
         }
         runTranslation(forceVisionDirect: forceVisionDirect)
     }
@@ -288,9 +316,60 @@ final class AppState {
         }
     }
 
+    func setSourceLanguage(_ lang: LanguageCode) {
+        guard sourceLanguageOverride != lang else { return }
+        sourceLanguageOverride = lang
+        if lang == .auto {
+            resolveLanguagesForCurrentText()
+        } else {
+            detectedSourceLanguage = lang
+            if !isTargetLanguageLocked {
+                let sameAsPrimary = (lang == config.primaryTargetLanguage)
+                    || (lang == .zhHant && config.primaryTargetLanguage == .zhHans)
+                selectedTargetLanguage = sameAsPrimary ? config.secondaryTargetLanguage : config.primaryTargetLanguage
+            }
+        }
+        if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || capturedJPEGData != nil {
+            runTranslation(forceVisionDirect: triggerSource == .screenshotVision)
+        }
+    }
+
     func setTargetLanguage(_ lang: LanguageCode) {
-        guard selectedTargetLanguage != lang else { return }
-        selectedTargetLanguage = lang
+        if lang == .auto {
+            isTargetLanguageLocked = false
+            resolveLanguagesForCurrentText()
+        } else {
+            isTargetLanguageLocked = true
+            selectedTargetLanguage = lang
+        }
+        if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || capturedJPEGData != nil {
+            runTranslation(forceVisionDirect: triggerSource == .screenshotVision)
+        }
+    }
+
+    func swapLanguages() {
+        let currentSource: LanguageCode
+        if sourceLanguageOverride != .auto {
+            currentSource = sourceLanguageOverride
+        } else if detectedSourceLanguage != .auto {
+            currentSource = detectedSourceLanguage
+        } else {
+            currentSource = (selectedTargetLanguage == config.primaryTargetLanguage)
+                ? config.secondaryTargetLanguage
+                : config.primaryTargetLanguage
+        }
+
+        let currentTarget = selectedTargetLanguage
+        let newSource = currentTarget
+        let newTarget = (currentSource == currentTarget)
+            ? (currentTarget == config.primaryTargetLanguage ? config.secondaryTargetLanguage : config.primaryTargetLanguage)
+            : currentSource
+
+        sourceLanguageOverride = newSource
+        detectedSourceLanguage = newSource
+        selectedTargetLanguage = newTarget
+        isTargetLanguageLocked = true
+
         if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || capturedJPEGData != nil {
             runTranslation(forceVisionDirect: triggerSource == .screenshotVision)
         }

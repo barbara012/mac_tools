@@ -141,22 +141,75 @@ struct TranslatorPopupView: View {
 
     // MARK: - Language & Prompt Strip
 
+    private var sourceLanguageLabel: String {
+        if state.sourceLanguageOverride == .auto {
+            return state.detectedSourceLanguage == .auto
+                ? "自动检测"
+                : "自动 · \(state.detectedSourceLanguage.displayName)"
+        }
+        return state.sourceLanguageOverride.displayName
+    }
+
     private var controlStrip: some View {
         HStack(spacing: 6) {
-            // Language direction pill
-            HStack(spacing: 5) {
-                Text(state.detectedSourceLanguage.displayName)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.tertiary)
+            // Language direction pill: Source Menu + Swap Button + Target Menu
+            HStack(spacing: 4) {
                 Menu {
+                    Button {
+                        state.setSourceLanguage(.auto)
+                    } label: {
+                        if state.sourceLanguageOverride == .auto {
+                            Label("自动检测", systemImage: "checkmark")
+                        } else {
+                            Text("自动检测")
+                        }
+                    }
+                    Divider()
+                    ForEach(LanguageCode.targetChoices) { lang in
+                        Button {
+                            state.setSourceLanguage(lang)
+                        } label: {
+                            if state.sourceLanguageOverride == lang {
+                                Label(lang.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(lang.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(sourceLanguageLabel)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("选择源语言（默认自动检测）")
+
+                GhostIconButton(
+                    icon: "arrow.left.arrow.right",
+                    size: 20,
+                    iconSize: 9.5,
+                    helpText: "互换源语言与目标语言"
+                ) {
+                    state.swapLanguages()
+                }
+
+                Menu {
+                    Button {
+                        state.setTargetLanguage(.auto)
+                    } label: {
+                        if !state.isTargetLanguageLocked {
+                            Label("自动（智能互翻）", systemImage: "checkmark")
+                        } else {
+                            Text("自动（智能互翻）")
+                        }
+                    }
+                    Divider()
                     ForEach(LanguageCode.targetChoices) { lang in
                         Button {
                             state.setTargetLanguage(lang)
                         } label: {
-                            if state.selectedTargetLanguage == lang {
+                            if state.isTargetLanguageLocked && state.selectedTargetLanguage == lang {
                                 Label(lang.displayName, systemImage: "checkmark")
                             } else {
                                 Text(lang.displayName)
@@ -170,8 +223,9 @@ struct TranslatorPopupView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .help("选择目标语言（支持 9 种语言互译）")
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .frame(height: 26)
             .background(SnapTheme.cardFill(scheme), in: Capsule())
             .overlay(Capsule().strokeBorder(SnapTheme.stroke(scheme), lineWidth: 0.5))
