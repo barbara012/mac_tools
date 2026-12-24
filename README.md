@@ -7,6 +7,7 @@
 | `lunacal` | **LunaCal** | [`apps/lunacal`](apps/lunacal) | macOS 14.0+ | 超轻量（<1 MB）原生菜单栏农历、2025–2027 法定休/班标记、全异步月缓存 EventKit 日程与提醒 |
 | `cleanlens` | **CleanLens** | [`apps/cleanlens`](apps/cleanlens) | macOS 14.0+ | 原生 macOS 空间分析、微信空间清理、应用深度卸载与残留精准扫描 |
 | `iced-americano` | **冰美式 (IcedAmericano)** | [`apps/iced-americano`](apps/iced-americano) | macOS 15.0+ | 原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端 |
+| `snaptrans` | **SnapTrans** | [`apps/snaptrans`](apps/snaptrans) | macOS 14.0+ | 超轻量原生截图与划词复制翻译：Apple Vision 神经引擎 OCR、任意 OpenAI/Claude/Gemini/Ollama 流式、多模态识图直译与 CLI 插件 |
 
 > 完整、实时工具列表以 [`apps.manifest`](apps.manifest) 为准，也可以随时运行 `install.sh --list` 查看。
 
