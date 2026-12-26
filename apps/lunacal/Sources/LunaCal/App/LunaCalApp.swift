@@ -1,13 +1,16 @@
 import AppKit
-import SwiftUI
 
 @main
-struct LunaCalApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+@MainActor
+enum LunaCalApp {
+    private static var delegate: AppDelegate?
 
-    var body: some Scene {
-        Settings {
-            EmptyView()
-        }
+    static func main() {
+        let app = NSApplication.shared
+        let appDelegate = AppDelegate()
+        delegate = appDelegate
+        app.delegate = appDelegate
+        app.setActivationPolicy(.accessory)
+        app.run()
     }
 }

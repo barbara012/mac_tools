@@ -63,9 +63,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.0.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
@@ -88,8 +88,17 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-echo "==> Ad-hoc signing LunaCal.app..."
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -p codesigning 2>/dev/null | awk -F'"' '/MacTools Local Signer/{print $2; exit}' || true)"
+fi
+if [ -n "$SIGN_ID" ]; then
+    echo "==> Signing LunaCal.app with identity: $SIGN_ID..."
+    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+else
+    echo "==> Ad-hoc signing LunaCal.app..."
+    codesign --force --deep --sign - "$APP_DIR"
+fi
 codesign --verify --deep --strict "$APP_DIR"
 
 echo "==> Done! Bundle ready at: $APP_DIR"
