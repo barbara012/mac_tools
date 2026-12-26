@@ -5,12 +5,27 @@ import SwiftUI
 final class SidebarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Set to true while ChatDeck programmatically aligns the sidebar so macOS doesn't silently clamp it
+    /// to a different frame than the attached chat window (especially near the menu bar or multi-monitor seams).
+    var isProgrammaticFrameUpdate: Bool = false
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if isProgrammaticFrameUpdate {
+            return frameRect
+        }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
 }
 
 @MainActor
 final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     private let panel: SidebarPanel
     private var lastFrameSize: CGSize = .zero
+
+    var isInLiveResize: Bool {
+        panel.inLiveResize
+    }
 
     init(
         orchestrator: WindowOrchestrator,
@@ -94,8 +109,16 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// High-frequency frame update optimized for 120Hz live drag tracking:
-    /// uses `setFrameOrigin` for pure translations to avoid synchronous SwiftUI redraw overhead.
-    func fastUpdateFrame(_ targetFrame: CGRect) {
+    /// uses `setFrameOrigin` for pure translations to avoid synchronous SwiftUI redraw overhead,
+    /// and returns the actual resulting `panel.frame` for echo-suppression tracking.
+    @discardableResult
+    func fastUpdateFrame(_ targetFrame: CGRect) -> CGRect {
+        panel.isProgrammaticFrameUpdate = true
+        defer {
+            panel.isProgrammaticFrameUpdate = false
+            lastFrameSize = panel.frame.size
+        }
+
         let current = panel.frame
         let sameSize = abs(current.size.width - targetFrame.size.width) < 0.5
             && abs(current.size.height - targetFrame.size.height) < 0.5
@@ -107,9 +130,18 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         } else {
             panel.setFrame(targetFrame, display: false, animate: false)
         }
+        return panel.frame
     }
 
     // MARK: - NSWindowDelegate
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        WindowOrchestrator.shared.handleSidebarWillStartLiveResize()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        WindowOrchestrator.shared.handleSidebarDidEndLiveResize()
+    }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         let lockedWidth = WindowOrchestrator.shared.sidebarWidth
@@ -117,10 +149,12 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
+        guard !panel.isProgrammaticFrameUpdate else { return }
         WindowOrchestrator.shared.handleSidebarFrameChanged(panel.frame, isResize: false)
     }
 
     func windowDidResize(_ notification: Notification) {
+        guard !panel.isProgrammaticFrameUpdate else { return }
         let sizeChanged = abs(panel.frame.height - lastFrameSize.height) > 0.5
         lastFrameSize = panel.frame.size
         WindowOrchestrator.shared.handleSidebarFrameChanged(panel.frame, isResize: sizeChanged)

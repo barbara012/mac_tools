@@ -6,6 +6,11 @@ import SwiftUI
 @MainActor
 final class StageWindowController: NSWindowController, NSWindowDelegate {
     private let stageWindow: NSWindow
+    private var isProgrammaticFrameUpdate: Bool = false
+
+    var isInLiveResize: Bool {
+        stageWindow.inLiveResize
+    }
 
     init(orchestrator: WindowOrchestrator, onOpenAppPicker: @escaping () -> Void) {
         let initialFrame = orchestrator.contentFrame
@@ -59,13 +64,42 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
         stageWindow.orderFrontRegardless()
     }
 
+    @discardableResult
+    func fastUpdateFrame(_ targetFrame: CGRect, display: Bool = false) -> CGRect {
+        isProgrammaticFrameUpdate = true
+        defer { isProgrammaticFrameUpdate = false }
+
+        let current = stageWindow.frame
+        let sameSize = abs(current.size.width - targetFrame.size.width) < 0.5
+            && abs(current.size.height - targetFrame.size.height) < 0.5
+        if sameSize {
+            if abs(current.origin.x - targetFrame.origin.x) >= 0.25
+                || abs(current.origin.y - targetFrame.origin.y) >= 0.25 {
+                stageWindow.setFrameOrigin(targetFrame.origin)
+            }
+        } else {
+            stageWindow.setFrame(targetFrame, display: display, animate: false)
+        }
+        return stageWindow.frame
+    }
+
     // MARK: - NSWindowDelegate
 
+    func windowWillStartLiveResize(_ notification: Notification) {
+        WindowOrchestrator.shared.handleStageWillStartLiveResize()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        WindowOrchestrator.shared.handleStageDidEndLiveResize()
+    }
+
     func windowDidMove(_ notification: Notification) {
+        guard !isProgrammaticFrameUpdate else { return }
         WindowOrchestrator.shared.handleStageFrameChanged(stageWindow.frame)
     }
 
     func windowDidResize(_ notification: Notification) {
+        guard !isProgrammaticFrameUpdate else { return }
         WindowOrchestrator.shared.handleStageFrameChanged(stageWindow.frame)
     }
 }

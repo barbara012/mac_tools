@@ -48,12 +48,13 @@ enum AccessibilityHelper {
 
     // MARK: - Coordinate Conversion (AppKit bottom-left <-> AX/Quartz top-left)
 
-    /// Height of the primary display (the screen whose origin is (0, 0)).
+    /// Height of the primary display (the screen whose origin is (0, 0)), thread-safe via CoreGraphics.
     static func primaryScreenHeight() -> CGFloat {
-        if let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero }) {
-            return primary.frame.height
+        let h = CGDisplayBounds(CGMainDisplayID()).height
+        if h > 0 {
+            return h
         }
-        return NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 900
+        return 900
     }
 
     /// Converts AppKit screen rect (bottom-left origin) to Accessibility/Quartz rect (top-left origin).

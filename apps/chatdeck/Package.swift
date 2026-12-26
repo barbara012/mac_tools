@@ -10,8 +10,16 @@ let package = Package(
         .executable(name: "ChatDeck", targets: ["ChatDeck"])
     ],
     targets: [
+        .target(
+            name: "ChatDeckCore",
+            path: "Sources/ChatDeckCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
         .executableTarget(
             name: "ChatDeck",
+            dependencies: ["ChatDeckCore"],
             path: "Sources/ChatDeck",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
@@ -21,6 +29,14 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("SwiftUI")
+            ]
+        ),
+        .testTarget(
+            name: "ChatDeckCoreTests",
+            dependencies: ["ChatDeckCore"],
+            path: "Tests/ChatDeckCoreTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
             ]
         )
     ]
