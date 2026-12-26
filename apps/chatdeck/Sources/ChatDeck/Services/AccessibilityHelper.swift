@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ChatDeckCore
 import Foundation
 
 private typealias CGSConnectionID = UInt32
@@ -192,20 +193,29 @@ enum AccessibilityHelper {
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, val) == .success
     }
 
-    /// Sets window frame using AppKit coordinates. Applies size -> position -> size for cross-display reliability.
+    /// Sets window frame using AppKit coordinates with minimal AX IPC round-trips:
+    /// - Same size: single `AXPosition` call (3x faster, no redundant layout pass).
+    /// - Growing: `AXPosition` first (leaves old detached location immediately), then `AXSize`.
+    /// - Shrinking / unknown size: `AXSize -> AXPosition -> AXSize` for cross-display reliability.
     @discardableResult
     static func setWindowCocoaFrame(_ window: AXUIElement, cocoaRect: CGRect, setSize: Bool = true) -> Bool {
         let axRect = cocoaToAX(cocoaRect)
-        var ok = false
-        if setSize {
-            _ = setWindowSize(window, size: axRect.size)
-        }
-        ok = setWindowPosition(window, axPoint: axRect.origin)
-        if setSize {
+        let curSize = setSize ? windowSize(window) : nil
+        let plan = WindowFrameApplyPlan.plan(currentSize: curSize, targetSize: axRect.size, setSize: setSize)
+
+        switch plan {
+        case .positionOnly:
+            return setWindowPosition(window, axPoint: axRect.origin)
+        case .positionThenSize:
+            let posOk = setWindowPosition(window, axPoint: axRect.origin)
             let sizeOk = setWindowSize(window, size: axRect.size)
-            ok = ok || sizeOk
+            return posOk || sizeOk
+        case .sizePositionSize:
+            _ = setWindowSize(window, size: axRect.size)
+            let posOk = setWindowPosition(window, axPoint: axRect.origin)
+            let sizeOk = setWindowSize(window, size: axRect.size)
+            return posOk || sizeOk
         }
-        return ok
     }
 
     static func isWindowMinimized(_ window: AXUIElement) -> Bool {
