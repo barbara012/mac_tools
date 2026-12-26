@@ -3,29 +3,42 @@ import CoreGraphics
 import XCTest
 
 final class WindowFrameApplyPlanTests: XCTestCase {
-    func testSameSizeUsesPositionOnly() {
+    func testSameDisplaySameSizeUsesPositionOnly() {
         let plan = WindowFrameApplyPlan.plan(
             currentSize: CGSize(width: 960, height: 722),
             targetSize: CGSize(width: 960.5, height: 721.5),
-            setSize: true
+            setSize: true,
+            isCrossDisplay: false
         )
         XCTAssertEqual(plan, .positionOnly)
     }
 
-    func testGrowingUsesPositionFirstThenSize() {
+    func testCrossDisplayAlwaysUsesSizePositionSizeEvenWhenSizeMatches() {
+        let plan = WindowFrameApplyPlan.plan(
+            currentSize: CGSize(width: 960, height: 722),
+            targetSize: CGSize(width: 960, height: 722),
+            setSize: true,
+            isCrossDisplay: true
+        )
+        XCTAssertEqual(plan, .sizePositionSize)
+    }
+
+    func testSameDisplayGrowingUsesPositionFirstThenSize() {
         let plan = WindowFrameApplyPlan.plan(
             currentSize: CGSize(width: 800, height: 600),
             targetSize: CGSize(width: 960, height: 722),
-            setSize: true
+            setSize: true,
+            isCrossDisplay: false
         )
         XCTAssertEqual(plan, .positionThenSize)
     }
 
-    func testShrinkingUsesSizePositionSize() {
+    func testSameDisplayShrinkingUsesSizePositionSize() {
         let plan = WindowFrameApplyPlan.plan(
             currentSize: CGSize(width: 1200, height: 800),
             targetSize: CGSize(width: 960, height: 722),
-            setSize: true
+            setSize: true,
+            isCrossDisplay: false
         )
         XCTAssertEqual(plan, .sizePositionSize)
     }
@@ -34,7 +47,8 @@ final class WindowFrameApplyPlanTests: XCTestCase {
         let plan = WindowFrameApplyPlan.plan(
             currentSize: CGSize(width: 1200, height: 800),
             targetSize: CGSize(width: 960, height: 722),
-            setSize: false
+            setSize: false,
+            isCrossDisplay: true
         )
         XCTAssertEqual(plan, .positionOnly)
     }
@@ -46,39 +60,5 @@ final class WindowFrameApplyPlanTests: XCTestCase {
             setSize: true
         )
         XCTAssertEqual(plan, .sizePositionSize)
-    }
-
-    func testBackgroundStrategyUsesShadowCoTrackOnlyForWeChatWithActiveCover() {
-        XCTAssertEqual(
-            BackgroundWindowStrategy.strategy(forBundleID: "com.tencent.xinWeChat", hasActiveNativeCoverWindow: true),
-            .shadowCoTrack
-        )
-        XCTAssertEqual(
-            BackgroundWindowStrategy.strategy(forBundleID: "com.tencent.xinWeChat", hasActiveNativeCoverWindow: false),
-            .hideAndPreSync
-        )
-        XCTAssertEqual(
-            BackgroundWindowStrategy.strategy(forBundleID: "com.tencent.qq", hasActiveNativeCoverWindow: true),
-            .hideAndPreSync
-        )
-        XCTAssertEqual(
-            BackgroundWindowStrategy.strategy(forBundleID: "ru.keepcoder.Telegram", hasActiveNativeCoverWindow: true),
-            .hideAndPreSync
-        )
-    }
-
-    func testShadowOverflowDetection() {
-        XCTAssertFalse(BackgroundWindowStrategy.shouldHideShadowWindowForOverflow(
-            actualSize: CGSize(width: 960, height: 722),
-            targetSize: CGSize(width: 960, height: 722)
-        ))
-        XCTAssertFalse(BackgroundWindowStrategy.shouldHideShadowWindowForOverflow(
-            actualSize: CGSize(width: 964, height: 724),
-            targetSize: CGSize(width: 960, height: 722)
-        ))
-        XCTAssertTrue(BackgroundWindowStrategy.shouldHideShadowWindowForOverflow(
-            actualSize: CGSize(width: 700, height: 520),
-            targetSize: CGSize(width: 600, height: 520)
-        ))
     }
 }

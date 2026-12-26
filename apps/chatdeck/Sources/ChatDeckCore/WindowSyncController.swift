@@ -45,10 +45,10 @@ public struct WindowSyncConfig: Sendable, Equatable {
         settleConvergenceTolerance: CGFloat = 2.5,
         dragSettleStableHold: TimeInterval = 0.06,
         switchSettleStableHold: TimeInterval = 0.22,
-        settleTimeout: TimeInterval = 0.90,
+        settleTimeout: TimeInterval = 1.10,
         axBusyHardTimeoutExtension: TimeInterval = 0.50,
         settleRetryInterval: TimeInterval = 0.14,
-        maxSettleRetries: Int = 4,
+        maxSettleRetries: Int = 5,
         shellDragEndFallbackDelay: TimeInterval = 0.06,
         titlebarLockMatchTolerance: CGFloat = 6.0,
         predictionClampTolerance: CGFloat = 14.0,
@@ -201,17 +201,19 @@ public final class WindowSyncController {
         abs(a.origin.x - b.origin.x) + abs(a.origin.y - b.origin.y)
     }
 
-    /// Distinguishes a genuine OS/app clamp (min-size or screen-edge near target) from an unresponsive or
-    /// lagging app still sitting at its pre-move position.
+    /// Distinguishes a genuine OS/app clamp (min-size or screen-edge near target on the SAME display) from
+    /// an unresponsive, lagging, or cross-display-stuck app still sitting on the previous monitor.
     public static func isPlausibleClampedResult(
         actual: CGRect,
         target: CGRect,
         preMove: CGRect?,
         isStationary: Bool,
+        onSameDisplay: Bool = true,
         minimumWidth: CGFloat = 300,
         minimumHeight: CGFloat = 280
     ) -> Bool {
-        guard isStationary,
+        guard onSameDisplay,
+              isStationary,
               actual.width >= minimumWidth,
               actual.height >= minimumHeight else {
             return false
@@ -755,7 +757,8 @@ public final class WindowSyncController {
         isAXPusherIdle: Bool,
         isMouseDown: Bool,
         isOwnWindowInLiveResize: Bool,
-        currentMouseLocation: CGPoint
+        currentMouseLocation: CGPoint,
+        isActiveAppOnTargetDisplay: Bool = true
     ) -> [WindowSyncAction] {
         switch mode {
         case .draggingShell(let drag):
@@ -863,13 +866,15 @@ public final class WindowSyncController {
                 return actions
             }
 
-            // Deadline reached after retries: adopt ONLY if plausible clamp near target; NEVER jump back to old position!
+            // Deadline reached after retries: adopt ONLY if plausible clamp on the SAME display;
+            // NEVER jump ChatDeck back to an old position or old display!
             let isStationary = (now - settle.lastSampleChangedAt) >= 0.08
             let shouldAdopt = Self.isPlausibleClampedResult(
                 actual: liveFrame,
                 target: settle.targetContentFrame,
                 preMove: settle.preMoveAppFrame,
                 isStationary: isStationary,
+                onSameDisplay: isActiveAppOnTargetDisplay,
                 minimumWidth: config.minimumObservedAppWidth,
                 minimumHeight: config.minimumObservedAppHeight
             )

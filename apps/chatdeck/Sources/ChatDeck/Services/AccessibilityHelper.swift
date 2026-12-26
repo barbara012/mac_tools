@@ -193,15 +193,25 @@ enum AccessibilityHelper {
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, val) == .success
     }
 
-    /// Sets window frame using AppKit coordinates with minimal AX IPC round-trips:
-    /// - Same size: single `AXPosition` call (3x faster, no redundant layout pass).
-    /// - Growing: `AXPosition` first (leaves old detached location immediately), then `AXSize`.
-    /// - Shrinking / unknown size: `AXSize -> AXPosition -> AXSize` for cross-display reliability.
+    /// Sets window frame using AppKit coordinates:
+    /// - Same display & same size: single `AXPosition` call.
+    /// - Same display & growing: `AXPosition` first, then `AXSize`.
+    /// - Cross-display, shrinking, or unknown size: `AXSize -> AXPosition -> AXSize` for macOS multi-monitor reliability.
     @discardableResult
-    static func setWindowCocoaFrame(_ window: AXUIElement, cocoaRect: CGRect, setSize: Bool = true) -> Bool {
+    static func setWindowCocoaFrame(
+        _ window: AXUIElement,
+        cocoaRect: CGRect,
+        setSize: Bool = true,
+        isCrossDisplay: Bool = false
+    ) -> Bool {
         let axRect = cocoaToAX(cocoaRect)
-        let curSize = setSize ? windowSize(window) : nil
-        let plan = WindowFrameApplyPlan.plan(currentSize: curSize, targetSize: axRect.size, setSize: setSize)
+        let curSize = (setSize && !isCrossDisplay) ? windowSize(window) : nil
+        let plan = WindowFrameApplyPlan.plan(
+            currentSize: curSize,
+            targetSize: axRect.size,
+            setSize: setSize,
+            isCrossDisplay: isCrossDisplay
+        )
 
         switch plan {
         case .positionOnly:

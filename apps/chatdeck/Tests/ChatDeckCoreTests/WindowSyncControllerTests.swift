@@ -417,7 +417,7 @@ final class WindowSyncControllerTests: XCTestCase {
 
         // Target app refuses to move (stays stuck at initialContent across entire 0.90s settle timeout)
         var refreshedHandle = false
-        for _ in 0..<110 {
+        for _ in 0..<125 {
             t += 0.01
             let actions = controller.tickVSync(
                 now: t,
@@ -482,7 +482,7 @@ final class WindowSyncControllerTests: XCTestCase {
         // Target app moves to x=472, but macOS clamps y=340 (20pt below menu bar)
         let clampedAppFrame = CGRect(x: 472, y: 340, width: 1000, height: 700)
         var adoptedOnce = 0
-        for _ in 0..<110 {
+        for _ in 0..<125 {
             t += 0.01
             let actions = controller.tickVSync(
                 now: t,
@@ -605,7 +605,7 @@ final class WindowSyncControllerTests: XCTestCase {
         // Target content is x=572, y=300, w=600, h=480 (top-left AX corner: minX=572, maxY=780).
         // App accepts top-left (572, maxY=780) but clamps min width=700, height=520 -> cocoa y = 780 - 520 = 260!
         let minSizeClamped = CGRect(x: 572, y: 260, width: 700, height: 520)
-        for _ in 0..<110 {
+        for _ in 0..<125 {
             t += 0.01
             _ = controller.tickVSync(
                 now: t,
@@ -663,5 +663,48 @@ final class WindowSyncControllerTests: XCTestCase {
             XCTFail("Expected real drag of chat app to transition into .followingApp, got \(controller.mode)")
         }
         XCTAssertEqual(controller.workspaceFrame.origin, CGPoint(x: 380, y: 160))
+    }
+
+    // MARK: - 12. Cross-Display Drag Never Snaps Workspace Back to Previous Monitor
+
+    func testCrossDisplayClampOnPreviousMonitorNeverYanksWorkspaceBack() {
+        let controller = makeController()
+        var t: TimeInterval = 1200.0
+
+        _ = controller.beginOwnWindowInteraction(isLiveResize: false, currentAppFrame: initialContent, now: t)
+        let secondScreenSidebar = CGRect(x: 200, y: 1120, width: sidebarWidth, height: 700)
+        let expectedWorkspace = CGRect(x: 200, y: 1120, width: 1072, height: 700)
+
+        t += 0.02
+        _ = controller.handleSidebarFrameChanged(
+            secondScreenSidebar,
+            isResize: false,
+            isMouseDown: true,
+            isInLiveResize: false,
+            currentAppFrame: initialContent,
+            now: t
+        )
+        t += 0.02
+        _ = controller.handlePointerUp(activeAppLiveFrame: initialContent, hasActiveNativeWindow: true, now: t)
+
+        // Target app got clamped near top edge of old screen (within 240pt of target, but on a DIFFERENT display!).
+        let clampedOnOldScreen = CGRect(x: 272, y: 940, width: 1000, height: 700)
+        for _ in 0..<130 {
+            t += 0.01
+            _ = controller.tickVSync(
+                now: t,
+                activeAppLiveFrame: clampedOnOldScreen,
+                isActiveAppResizable: true,
+                hasActiveNativeWindow: true,
+                isAXPusherIdle: true,
+                isMouseDown: false,
+                isOwnWindowInLiveResize: false,
+                currentMouseLocation: .zero,
+                isActiveAppOnTargetDisplay: false
+            )
+            XCTAssertEqual(controller.workspaceFrame, expectedWorkspace, "Must NEVER snap ChatDeck back onto the previous display!")
+        }
+        XCTAssertEqual(controller.mode, .idle)
+        XCTAssertEqual(controller.workspaceFrame, expectedWorkspace)
     }
 }
