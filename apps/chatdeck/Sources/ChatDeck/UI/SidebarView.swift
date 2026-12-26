@@ -398,7 +398,7 @@ private struct SidebarAppTile: View {
                                         )
                                 )
                                 .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-                                .offset(x: 5, y: -3)
+                                .offset(x: 4, y: -2)
                         }
                     }
                 }

@@ -613,6 +613,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
         selectedAppID = app.id
         SettingsStore.shared.settings.lastSelectedBundleID = app.bundleIdentifier
+        DockBadgeMonitor.shared.pollOnce()
 
         if isWorkspaceHidden {
             isWorkspaceHidden = false
