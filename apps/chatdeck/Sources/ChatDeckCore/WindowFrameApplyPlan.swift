@@ -36,3 +36,34 @@ public enum WindowFrameApplyPlan: Equatable, Sendable {
         return .positionThenSize
     }
 }
+
+/// Strategy for keeping an inactive managed chat app synchronized when ChatDeck moves or resizes.
+public enum BackgroundWindowStrategy: Equatable, Sendable {
+    /// Hide the inactive app on drag start and silently move its hidden window via AX (`QQ`, `Telegram`, `WeCom`, `Doubao`, `Mail`).
+    case hideAndPreSync
+    /// Keep the inactive app unhidden directly behind the active chat window and co-move it on a dedicated
+    /// background AX queue (`Qt WeChat 4.x`, which ignores `AXPosition` while hidden and would otherwise flash
+    /// detached on the previous monitor upon `unhide()`).
+    case shadowCoTrack
+
+    public static func strategy(
+        forBundleID bundleID: String,
+        shadowTrackedBundles: Set<String> = ["com.tencent.xinWeChat"],
+        hasActiveNativeCoverWindow: Bool
+    ) -> BackgroundWindowStrategy {
+        if hasActiveNativeCoverWindow && shadowTrackedBundles.contains(bundleID) {
+            return .shadowCoTrack
+        }
+        return .hideAndPreSync
+    }
+
+    /// Returns true when a shadow-tracked window's minimum size exceeds the active window's `contentFrame`,
+    /// meaning its edges would peek out behind the active window unless hidden.
+    public static func shouldHideShadowWindowForOverflow(
+        actualSize: CGSize,
+        targetSize: CGSize,
+        tolerance: CGFloat = 6.0
+    ) -> Bool {
+        actualSize.width > targetSize.width + tolerance || actualSize.height > targetSize.height + tolerance
+    }
+}

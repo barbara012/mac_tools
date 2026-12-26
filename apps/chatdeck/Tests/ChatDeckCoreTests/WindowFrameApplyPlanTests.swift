@@ -47,4 +47,38 @@ final class WindowFrameApplyPlanTests: XCTestCase {
         )
         XCTAssertEqual(plan, .sizePositionSize)
     }
+
+    func testBackgroundStrategyUsesShadowCoTrackOnlyForWeChatWithActiveCover() {
+        XCTAssertEqual(
+            BackgroundWindowStrategy.strategy(forBundleID: "com.tencent.xinWeChat", hasActiveNativeCoverWindow: true),
+            .shadowCoTrack
+        )
+        XCTAssertEqual(
+            BackgroundWindowStrategy.strategy(forBundleID: "com.tencent.xinWeChat", hasActiveNativeCoverWindow: false),
+            .hideAndPreSync
+        )
+        XCTAssertEqual(
+            BackgroundWindowStrategy.strategy(forBundleID: "com.tencent.qq", hasActiveNativeCoverWindow: true),
+            .hideAndPreSync
+        )
+        XCTAssertEqual(
+            BackgroundWindowStrategy.strategy(forBundleID: "ru.keepcoder.Telegram", hasActiveNativeCoverWindow: true),
+            .hideAndPreSync
+        )
+    }
+
+    func testShadowOverflowDetection() {
+        XCTAssertFalse(BackgroundWindowStrategy.shouldHideShadowWindowForOverflow(
+            actualSize: CGSize(width: 960, height: 722),
+            targetSize: CGSize(width: 960, height: 722)
+        ))
+        XCTAssertFalse(BackgroundWindowStrategy.shouldHideShadowWindowForOverflow(
+            actualSize: CGSize(width: 964, height: 724),
+            targetSize: CGSize(width: 960, height: 722)
+        ))
+        XCTAssertTrue(BackgroundWindowStrategy.shouldHideShadowWindowForOverflow(
+            actualSize: CGSize(width: 700, height: 520),
+            targetSize: CGSize(width: 600, height: 520)
+        ))
+    }
 }
