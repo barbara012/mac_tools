@@ -1,0 +1,27 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "ChatDeck",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .executable(name: "ChatDeck", targets: ["ChatDeck"])
+    ],
+    targets: [
+        .executableTarget(
+            name: "ChatDeck",
+            path: "Sources/ChatDeck",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("SwiftUI")
+            ]
+        )
+    ]
+)

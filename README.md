@@ -8,6 +8,7 @@
 | `cleanlens` | **CleanLens** | [`apps/cleanlens`](apps/cleanlens) | macOS 14.0+ | 原生 macOS 空间分析、微信空间清理、应用深度卸载与残留精准扫描 |
 | `iced-americano` | **冰美式 (IcedAmericano)** | [`apps/iced-americano`](apps/iced-americano) | macOS 15.0+ | 原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端 |
 | `snaptrans` | **SnapTrans** | [`apps/snaptrans`](apps/snaptrans) | macOS 14.0+ | 超轻量原生截图与划词复制翻译：Apple Vision 神经引擎 OCR、任意 OpenAI/Claude/Gemini/Ollama 流式、多模态识图直译与 CLI 插件 |
+| `chatdeck` | **ChatDeck** | [`apps/chatdeck`](apps/chatdeck) | macOS 14.0+ | 原生 macOS 聊天窗口聚合工作台：将 Telegram、QQ、微信、企业微信及任意应用整合进统一窗口，支持未读红点聚合与快捷键切换 |
 
 > 完整、实时工具列表以 [`apps.manifest`](apps.manifest) 为准，也可以随时运行 `install.sh --list` 查看。
 

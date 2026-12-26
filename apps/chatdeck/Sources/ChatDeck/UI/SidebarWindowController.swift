@@ -1,0 +1,143 @@
+import AppKit
+import SwiftUI
+
+/// Non-activating sleek sidebar panel that attaches cleanly to the left edge of the active chat app.
+final class SidebarPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+final class SidebarWindowController: NSWindowController, NSWindowDelegate {
+    private let panel: SidebarPanel
+    private var lastFrameSize: CGSize = .zero
+
+    init(
+        orchestrator: WindowOrchestrator,
+        store: SettingsStore,
+        badgeMonitor: DockBadgeMonitor,
+        onOpenAppPicker: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void
+    ) {
+        let initialFrame = orchestrator.sidebarFrame
+
+        let panel = SidebarPanel(
+            contentRect: initialFrame,
+            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        self.panel = panel
+        self.lastFrameSize = initialFrame.size
+
+        super.init(window: panel)
+
+        panel.delegate = self
+        panel.title = "ChatDeck"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.level = .normal
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.collectionBehavior = [.managed, .participatesInCycle]
+        panel.tabbingMode = .disallowed
+
+        // Hide default macOS titlebar buttons; SidebarView renders compact centered traffic lights for narrow width.
+        panel.standardWindowButton(.closeButton)?.isHidden = true
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+
+        let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: initialFrame.size))
+        visualEffect.material = .popover
+        visualEffect.blendingMode = .behindWindow
+        visualEffect.state = .active
+        visualEffect.autoresizingMask = [.width, .height]
+
+        let rootView = SidebarView(
+            orchestrator: orchestrator,
+            store: store,
+            badgeMonitor: badgeMonitor,
+            onOpenAppPicker: onOpenAppPicker,
+            onOpenSettings: onOpenSettings
+        )
+        let hostingView = FirstMouseHostingView(rootView: rootView)
+        hostingView.safeAreaRegions = []
+        hostingView.frame = visualEffect.bounds
+        hostingView.autoresizingMask = [.width, .height]
+        visualEffect.addSubview(hostingView)
+
+        panel.contentView = visualEffect
+        updateSizeConstraints()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateSizeConstraints() {
+        let w = WindowOrchestrator.shared.sidebarWidth
+        panel.minSize = NSSize(width: w, height: AppSettings.minimumHeight)
+        panel.maxSize = NSSize(width: w, height: 10_000)
+    }
+
+    /// Raises the sidebar directly alongside the active chat app WITHOUT activating ChatDeck or stealing focus.
+    func orderBesideActiveApp() {
+        updateSizeConstraints()
+        guard !panel.isMiniaturized else { return }
+        panel.orderFrontRegardless()
+    }
+
+    /// High-frequency frame update optimized for 120Hz live drag tracking:
+    /// uses `setFrameOrigin` for pure translations to avoid synchronous SwiftUI redraw overhead.
+    func fastUpdateFrame(_ targetFrame: CGRect) {
+        let current = panel.frame
+        let sameSize = abs(current.size.width - targetFrame.size.width) < 0.5
+            && abs(current.size.height - targetFrame.size.height) < 0.5
+        if sameSize {
+            if abs(current.origin.x - targetFrame.origin.x) >= 0.25
+                || abs(current.origin.y - targetFrame.origin.y) >= 0.25 {
+                panel.setFrameOrigin(targetFrame.origin)
+            }
+        } else {
+            panel.setFrame(targetFrame, display: false, animate: false)
+        }
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let lockedWidth = WindowOrchestrator.shared.sidebarWidth
+        return NSSize(width: lockedWidth, height: max(AppSettings.minimumHeight, frameSize.height))
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        WindowOrchestrator.shared.handleSidebarFrameChanged(panel.frame, isResize: false)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        let sizeChanged = abs(panel.frame.height - lastFrameSize.height) > 0.5
+        lastFrameSize = panel.frame.size
+        WindowOrchestrator.shared.handleSidebarFrameChanged(panel.frame, isResize: sizeChanged)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        WindowOrchestrator.shared.handleSidebarDeminiaturized()
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        WindowOrchestrator.shared.handleSidebarChangedScreen()
+    }
+}
+
+/// Ensures clicks in the non-activating sidebar register immediately on first click without needing a focus click first.
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}
