@@ -262,4 +262,252 @@ final class CleanLensEngineTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 6. getattrlistbulk vs fts_open Differential Accuracy Test
+
+    func testGetattrlistbulkMatchesFTSExactly() throws {
+        let tmp = try makeTempDir("bulk-parity")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let outside = try makeTempDir("bulk-outside")
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        let fm = FileManager.default
+        let nested = tmp.appendingPathComponent("深层目录/sub_a/sub_b", isDirectory: true)
+        let emptyDir = tmp.appendingPathComponent("empty_dir", isDirectory: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+
+        // Tiny inline file + multi-block file + Unicode filename + hardlink + symlink to outside
+        let tiny = tmp.appendingPathComponent("tiny.txt")
+        let big = nested.appendingPathComponent("模型权重_测试.bin")
+        let hard = tmp.appendingPathComponent("hard_copy.bin")
+        let outsideFile = outside.appendingPathComponent("should_not_count.bin")
+        let symDir = tmp.appendingPathComponent("escape_link")
+
+        try Data("hi".utf8).write(to: tiny)
+        try Data(repeating: 0x5A, count: 131_072).write(to: big)
+        try fm.linkItem(at: big, to: hard)
+        try Data(repeating: 0x11, count: 262_144).write(to: outsideFile)
+        try fm.createSymbolicLink(at: symDir, withDestinationURL: outside)
+
+        let bulkStats = FastDiskSizer.measure(url: tmp)
+        let ftsStats = FastDiskSizer.measureWithFTS(path: tmp.path)
+
+        XCTAssertEqual(bulkStats.files, 2, "Must count tiny.txt + 1 deduplicated hardlink and ignore symlinked outside dir")
+        XCTAssertEqual(bulkStats.files, ftsStats.files, "getattrlistbulk file count must match fts_open exactly")
+        XCTAssertEqual(bulkStats.bytes, ftsStats.bytes, "getattrlistbulk byte total must match fts_open exactly")
+        XCTAssertGreaterThanOrEqual(bulkStats.bytes, 131_072)
+    }
+
+    // MARK: - 7. Ollama Manifest Shared-Layer Sizing & Injection Defense
+
+    func testOllamaManifestSharedLayerSizingAndNameValidation() throws {
+        let tmp = try makeTempDir("ollama")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let fm = FileManager.default
+
+        let manifestsBase = tmp.appendingPathComponent("manifests/registry.ollama.ai/library", isDirectory: true)
+        let blobsDir = tmp.appendingPathComponent("blobs", isDirectory: true)
+        try fm.createDirectory(at: manifestsBase.appendingPathComponent("qwen2.5", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: manifestsBase.appendingPathComponent("qwen2.5-coder", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: blobsDir, withIntermediateDirectories: true)
+
+        let sharedBlob = blobsDir.appendingPathComponent("sha256-sharedbase")
+        let uniqueBlobA = blobsDir.appendingPathComponent("sha256-uniquea")
+        let uniqueBlobB = blobsDir.appendingPathComponent("sha256-uniqueb")
+        try Data(repeating: 0x01, count: 65_536).write(to: sharedBlob)
+        try Data(repeating: 0x02, count: 16_384).write(to: uniqueBlobA)
+        try Data(repeating: 0x03, count: 32_768).write(to: uniqueBlobB)
+
+        let sharedDiskSize = FastDiskSizer.measure(url: sharedBlob).bytes
+        let uniqueADiskSize = FastDiskSizer.measure(url: uniqueBlobA).bytes
+        let uniqueBDiskSize = FastDiskSizer.measure(url: uniqueBlobB).bytes
+
+        let manifestA = """
+        {"config":{"digest":"sha256:uniquea","size":16384},"layers":[{"digest":"sha256:sharedbase","size":65536}]}
+        """
+        let manifestB = """
+        {"config":{"digest":"sha256:uniqueb","size":32768},"layers":[{"digest":"sha256:sharedbase","size":65536}]}
+        """
+        try Data(manifestA.utf8).write(to: manifestsBase.appendingPathComponent("qwen2.5/7b"))
+        try Data(manifestB.utf8).write(to: manifestsBase.appendingPathComponent("qwen2.5-coder/7b"))
+
+        let models = SystemDataProbes.parseOllamaModels(modelsRoot: tmp)
+        XCTAssertEqual(models.count, 2)
+
+        let byName = Dictionary(uniqueKeysWithValues: models.map { ($0.modelName, $0) })
+        let modelA = try XCTUnwrap(byName["qwen2.5:7b"])
+        let modelB = try XCTUnwrap(byName["qwen2.5-coder:7b"])
+
+        XCTAssertEqual(modelA.totalBytes, sharedDiskSize + uniqueADiskSize)
+        XCTAssertEqual(modelA.uniqueBytes, uniqueADiskSize, "Shared base blob must not be counted as uniquely reclaimable!")
+        XCTAssertEqual(modelB.totalBytes, sharedDiskSize + uniqueBDiskSize)
+        XCTAssertEqual(modelB.uniqueBytes, uniqueBDiskSize)
+
+        // Model name allowlist validation
+        XCTAssertTrue(SystemDataProbes.isValidOllamaModelName("qwen2.5:14b"))
+        XCTAssertTrue(SystemDataProbes.isValidOllamaModelName("hf.co/bartowski/Llama-3.2:Q4_K_M"))
+        XCTAssertFalse(SystemDataProbes.isValidOllamaModelName(""))
+        XCTAssertFalse(SystemDataProbes.isValidOllamaModelName("-rf"))
+        XCTAssertFalse(SystemDataProbes.isValidOllamaModelName("llama3; rm -rf /"))
+        XCTAssertFalse(SystemDataProbes.isValidOllamaModelName("$(whoami)"))
+        XCTAssertFalse(SystemDataProbes.isValidOllamaModelName("model with space"))
+    }
+
+    // MARK: - 8. Docker system df & Human Byte Parsing
+
+    func testDockerSystemDFParserAndHumanBytes() {
+        let sample = """
+        {"Type":"Images","TotalCount":"12","Active":"4","Size":"8.5GB","Reclaimable":"3.2GB (37%)"}
+        {"Type":"Containers","TotalCount":"4","Active":"2","Size":"120MB","Reclaimable":"45MB (37%)"}
+        {"Type":"Build Cache","TotalCount":"64","Active":"0","Size":"4.5GB","Reclaimable":"4.25GB (94%)"}
+        """
+        let parsed = SystemDataProbes.parseDockerSystemDF(sample)
+        XCTAssertEqual(parsed.buildCacheReclaimable, 4_250_000_000)
+        XCTAssertEqual(parsed.imagesReclaimable, 3_200_000_000)
+
+        XCTAssertEqual(SystemDataProbes.parseHumanBytes("512MB"), 512_000_000)
+        XCTAssertEqual(SystemDataProbes.parseHumanBytes("1.5GiB"), 1_500_000_000)
+        XCTAssertEqual(SystemDataProbes.parseHumanBytes("250kB"), 250_000)
+        XCTAssertEqual(SafeCleaner.parseDockerReclaimedSpace(from: "Deleted build cache objects\nTotal reclaimed space: 2.4GB\n"), 2_400_000_000)
+    }
+
+    // MARK: - 9. Report-Only Protection & Safe Command Allowlist
+
+    func testSafeCleanerSkipsReportOnlyAndRejectsInvalidCommands() async throws {
+        let cleaner = SafeCleaner()
+        let tmp = try makeTempDir("report-only")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let sentinel = tmp.appendingPathComponent("must_not_delete.raw")
+        try Data("precious".utf8).write(to: sentinel)
+
+        let reportItem = JunkItem(
+            id: "report:sentinel",
+            name: "Virtual Disk (Read-Only)",
+            detail: "Read-only insight",
+            path: sentinel.path,
+            category: .systemData,
+            risk: .reportOnly,
+            sizeBytes: 8,
+            fileCount: 1,
+            actionKind: .reportOnly,
+            isSelected: true
+        )
+        XCTAssertFalse(reportItem.isSelected, "reportOnly items must force isSelected = false")
+        XCTAssertFalse(reportItem.isSelectable)
+
+        let outcome = await cleaner.cleanJunkItems([reportItem], mode: .permanentDelete) { _ in }
+        XCTAssertEqual(outcome.succeededCount, 0)
+        XCTAssertEqual(outcome.failedItems.count, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sentinel.path), "reportOnly target MUST never be deleted!")
+
+        XCTAssertThrowsError(try SafeCleaner.validateSafeCommand(.ollamaRemoveModel("qwen; rm -rf /")))
+        XCTAssertThrowsError(try SafeCleaner.validateSafeCommand(.ollamaRemoveModel("--all")))
+        XCTAssertNoThrow(try SafeCleaner.validateSafeCommand(.ollamaRemoveModel("qwen2.5:7b")))
+        XCTAssertNoThrow(try SafeCleaner.validateSafeCommand(.dockerBuilderPrune))
+        XCTAssertNoThrow(try SafeCleaner.validateSafeCommand(.simctlDeleteUnavailable))
+    }
+
+    // MARK: - 10. Shell-Safe Command Preview Quoting & Docker.raw Non-Double-Counting
+
+    func testCommandPreviewQuotingAndDockerRawDeduction() {
+        let home = "/Users/tester"
+
+        // Simple home path keeps `~` unquoted so zsh/bash expands tilde directly
+        XCTAssertEqual(
+            JunkItem.shellPathForPreview("\(home)/Library/Caches/com.apple.dt.Xcode", homePath: home),
+            "~/Library/Caches/com.apple.dt.Xcode"
+        )
+        // Paths with spaces or single quotes keep `~/` outside quotes and POSIX-escape the rest
+        XCTAssertEqual(
+            JunkItem.shellPathForPreview("\(home)/Library/Caches/Bob's App", homePath: home),
+            "~/'Library/Caches/Bob'\\''s App'"
+        )
+        XCTAssertEqual(
+            JunkItem.shellPathForPreview("/Library/Application Support/My App", homePath: home),
+            "'/Library/Application Support/My App'"
+        )
+
+        // Docker.raw deducts Docker CLI reclaimable cache so disk totals never double-count
+        XCTAssertEqual(SystemDataProbes.dockerRawRemainingBytes(rawDiskBytes: 100_000_000_000, reclaimableBytes: 12_000_000_000), 88_000_000_000)
+        XCTAssertEqual(SystemDataProbes.dockerRawRemainingBytes(rawDiskBytes: 5_000_000_000, reclaimableBytes: 8_000_000_000), 0)
+    }
+
+    // MARK: - 11. AppUpdater Version Comparison, Manifest Decoding & Security Validation
+
+    @MainActor
+    func testAppUpdaterVersionSecurityAndSwapScript() throws {
+        // Semantic version + build tie-breaker
+        XCTAssertTrue(AppUpdater.isUpdateNewer(localVersion: "1.1.0", localBuild: 5, remoteVersion: "1.2.0", remoteBuild: 1))
+        XCTAssertTrue(AppUpdater.isUpdateNewer(localVersion: "1.2.0", localBuild: 1, remoteVersion: "1.10.0", remoteBuild: 1))
+        XCTAssertTrue(AppUpdater.isUpdateNewer(localVersion: "1.1.0", localBuild: 5, remoteVersion: "1.1.0", remoteBuild: 6))
+        XCTAssertFalse(AppUpdater.isUpdateNewer(localVersion: "1.1.0", localBuild: 6, remoteVersion: "1.1.0", remoteBuild: 6))
+        XCTAssertFalse(AppUpdater.isUpdateNewer(localVersion: "1.2.0", localBuild: 1, remoteVersion: "1.1.9", remoteBuild: 99))
+
+        // macOS compatibility gating
+        XCTAssertTrue(AppUpdater.isCompatibleMacOS(minMacOS: 14, currentMajor: 15))
+        XCTAssertFalse(AppUpdater.isCompatibleMacOS(minMacOS: 15, currentMajor: 14))
+
+        // Strict GitHub Releases download URL allowlist & SHA-256 format check
+        XCTAssertTrue(AppUpdater.isValidDownloadURL("https://github.com/barbara012/mac_tools/releases/download/v1.3.7/CleanLens-arm64.dmg"))
+        XCTAssertFalse(AppUpdater.isValidDownloadURL("https://evil.example.com/CleanLens-arm64.dmg"))
+        XCTAssertFalse(AppUpdater.isValidDownloadURL("http://github.com/barbara012/mac_tools/releases/download/v1.3.7/CleanLens-arm64.dmg"))
+        XCTAssertFalse(AppUpdater.isValidDownloadURL("https://github.com/barbara012/mac_tools/releases/download/v1.3.7/../../evil.dmg"))
+        XCTAssertFalse(AppUpdater.isValidDownloadURL("https://github.com/barbara012/mac_tools/releases/download/v1.3.7/not_a_dmg.pkg"))
+
+        let validSHA = String(repeating: "a1b2c3d4", count: 8)
+        XCTAssertTrue(AppUpdater.isValidSHA256(validSHA))
+        XCTAssertFalse(AppUpdater.isValidSHA256("short"))
+        XCTAssertFalse(AppUpdater.isValidSHA256(String(repeating: "z", count: 64)))
+
+        // Install target resolution (handles AppTranslocation & DMG volume safely)
+        XCTAssertEqual(
+            AppUpdater.resolveInstallTarget(currentBundleURL: URL(fileURLWithPath: "/Applications/CleanLens.app"), expectedBundleName: "CleanLens.app").path,
+            "/Applications/CleanLens.app"
+        )
+        XCTAssertEqual(
+            AppUpdater.resolveInstallTarget(currentBundleURL: URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/abc/d/CleanLens.app"), expectedBundleName: "CleanLens.app").path,
+            "/Applications/CleanLens.app"
+        )
+
+        // Manifest decoding round-trip
+        let json = """
+        {
+          "schema_version": 1,
+          "generated_at": "2026-12-27T11:00:00Z",
+          "release_tag": "v1.3.7",
+          "release_url": "https://github.com/barbara012/mac_tools/releases/tag/v1.3.7",
+          "apps": {
+            "cleanlens": {
+              "app_bundle": "CleanLens.app",
+              "version": "1.2.0",
+              "build": 7,
+              "min_macos": 14,
+              "dmg": "CleanLens-arm64.dmg",
+              "download_url": "https://github.com/barbara012/mac_tools/releases/download/v1.3.7/CleanLens-arm64.dmg",
+              "sha256": "\(validSHA)",
+              "size_bytes": 1234567
+            }
+          }
+        }
+        """
+        let manifest = try JSONDecoder().decode(VersionsManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.releaseTag, "v1.3.7")
+        let entry = try XCTUnwrap(manifest.apps["cleanlens"])
+        XCTAssertEqual(entry.version, "1.2.0")
+        XCTAssertEqual(entry.build, 7)
+
+        // Swap script contains rollback & xattr removal with POSIX-quoted paths
+        let script = try XCTUnwrap(AppUpdater.buildSwapAndRelaunchScript(
+            pid: 99999,
+            stagedAppPath: "/tmp/work/staged/CleanLens.app",
+            targetAppPath: "/Applications/CleanLens.app",
+            backupAppPath: "/tmp/work/backup/CleanLens.app",
+            workDirPath: "/tmp/work"
+        ))
+        XCTAssertTrue(script.contains("/usr/bin/xattr -cr '/Applications/CleanLens.app'"))
+        XCTAssertTrue(script.contains("/usr/bin/open '/Applications/CleanLens.app'"))
+        XCTAssertTrue(script.contains("HAD_BACKUP"))
+    }
 }

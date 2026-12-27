@@ -49,7 +49,7 @@ struct WeChatSpaceView: View {
     @State private var showCleanMediaConfirm = false
     @State private var showCleanCacheConfirm = false
 
-    private let jadeAccent = Color(red: 0.12, green: 0.86, blue: 0.56)
+    private let jadeAccent = ProDark.safeGreen
 
     // MARK: - Filtered Collections
 
@@ -530,11 +530,11 @@ struct WeChatSpaceView: View {
                                             .background(Capsule().fill(active ? Color.white.opacity(0.24) : Color.white.opacity(0.09)))
                                     }
                                 }
-                                .foregroundStyle(.white.opacity(active ? 1.0 : 0.66))
+                                .foregroundStyle(active ? ProDark.textPrimary : ProDark.textSecondary)
                                 .padding(.horizontal, 11)
-                                .padding(.vertical, 6.5)
+                                .padding(.vertical, 6)
                                 .background(
-                                    Capsule().fill(active ? jadeAccent.opacity(0.28) : Color.white.opacity(0.05))
+                                    Capsule().fill(active ? ProDark.controlActive : Color.white.opacity(0.045))
                                 )
                             }
                             .buttonStyle(.plain)
@@ -590,13 +590,13 @@ struct WeChatSpaceView: View {
         let total = max(Int64(1), b.totalBytes)
 
         let segments: [(label: String, bytes: Int64, color: Color, targetTab: WeChatSubTab?)] = [
-            ("视频", b.videoBytes, Color(red: 0.98, green: 0.38, blue: 0.54), .videos),
-            ("聊天文件", b.fileBytes, Color(red: 0.24, green: 0.72, blue: 1.0), .files),
-            ("明文图片", b.imageBytes, jadeAccent, .images),
-            ("加密附件 (.dat)", b.encryptedAttachBytes, Color(red: 0.66, green: 0.44, blue: 1.0), nil),
-            ("安全缓存", b.safeCacheBytes, Color(red: 1.0, green: 0.68, blue: 0.24), nil),
-            ("加密数据库(锁定)", b.databaseBytes, Color(red: 0.48, green: 0.54, blue: 0.66), nil),
-            ("其他", b.otherBytes, Color.white.opacity(0.28), nil)
+            ("视频", b.videoBytes, ProDark.reviewAmber, .videos),
+            ("聊天文件", b.fileBytes, ProDark.cautionOrange, .files),
+            ("明文图片", b.imageBytes, ProDark.safeGreen, .images),
+            ("安全缓存", b.safeCacheBytes, ProDark.safeGreen.opacity(0.62), nil),
+            ("加密附件 (.dat)", b.encryptedAttachBytes, ProDark.manualGray, nil),
+            ("加密数据库(锁定)", b.databaseBytes, ProDark.otherSlate, nil),
+            ("其他", b.otherBytes, ProDark.trackMuted, nil)
         ].filter { $0.bytes > 0 }
 
         return ScrollView(showsIndicators: false) {
@@ -626,7 +626,7 @@ struct WeChatSpaceView: View {
                                 quickStatChip(
                                     title: "重复文件可省",
                                     value: ByteFmt.string(state.wechatTotalRedundantBytes),
-                                    color: Color(red: 1.0, green: 0.64, blue: 0.24)
+                                    color: ProDark.reviewAmber
                                 )
                                 .onTapGesture {
                                     SoundCue.playTick()
@@ -636,7 +636,7 @@ struct WeChatSpaceView: View {
                             quickStatChip(
                                 title: "一键安全缓存",
                                 value: ByteFmt.string(b.safeCacheBytes),
-                                color: Color(red: 0.24, green: 0.78, blue: 1.0)
+                                color: ProDark.safeGreen
                             )
                         }
                     }
@@ -1531,25 +1531,28 @@ struct WeChatSpaceView: View {
                     state.deletionMode == .moveToTrash ? "移至废纸篓" : "彻底删除",
                     systemImage: state.deletionMode.icon
                 )
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7.5)
                 .background(
                     Capsule().fill(
                         state.deletionMode == .moveToTrash
-                            ? jadeAccent
-                            : Color(red: 0.96, green: 0.34, blue: 0.44)
+                            ? ProDark.safeGreenFill
+                            : ProDark.destructiveRed
                     )
                 )
             }
             .buttonStyle(.plain)
-            .opacity(state.selectedWeChatMediaItems.isEmpty || state.isCleaning ? 0.45 : 1.0)
+            .opacity(state.selectedWeChatMediaItems.isEmpty || state.isCleaning ? 0.42 : 1.0)
             .disabled(state.selectedWeChatMediaItems.isEmpty || state.isCleaning)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
-        .background(Color.black.opacity(0.28))
+        .padding(.horizontal, 22)
+        .padding(.vertical, 11)
+        .background(ProDark.dockBg)
+        .overlay(alignment: .top) {
+            Rectangle().fill(ProDark.hairline).frame(height: 1)
+        }
     }
 
     private func previewItem(_ item: WeChatMediaItem) {
@@ -1841,7 +1844,11 @@ private struct WeChatVideoPreviewOverlay: View {
             .frame(maxWidth: 720)
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(red: 0.10, green: 0.13, blue: 0.18).opacity(0.96))
+                    .fill(ProDark.cardBg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(ProDark.hairlineStrong, lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.55), radius: 32, y: 14)
         }
@@ -1939,7 +1946,11 @@ private struct WeChatImageLightboxOverlay: View {
             .frame(maxWidth: 740)
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(red: 0.10, green: 0.13, blue: 0.18).opacity(0.96))
+                    .fill(ProDark.cardBg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(ProDark.hairlineStrong, lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.55), radius: 32, y: 14)
         }

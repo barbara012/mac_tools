@@ -12,13 +12,14 @@ private struct PackedBubble: Identifiable {
 }
 
 private enum BubblePacker {
+    // Calm Apple Pro Dark tonal bubble palettes (muted charcoal + restrained warm amber/sage accents)
     static let palettes: [[Color]] = [
-        [Color(red: 0.98, green: 0.34, blue: 0.56), Color(red: 0.76, green: 0.16, blue: 0.44)],
-        [Color(red: 0.54, green: 0.36, blue: 1.0), Color(red: 0.32, green: 0.20, blue: 0.84)],
-        [Color(red: 0.14, green: 0.72, blue: 1.0), Color(red: 0.10, green: 0.44, blue: 0.92)],
-        [Color(red: 0.14, green: 0.86, blue: 0.72), Color(red: 0.04, green: 0.58, blue: 0.64)],
-        [Color(red: 1.0, green: 0.62, blue: 0.22), Color(red: 0.88, green: 0.36, blue: 0.18)],
-        [Color(red: 0.38, green: 0.54, blue: 1.0), Color(red: 0.22, green: 0.34, blue: 0.84)]
+        [Color(red: 0.34, green: 0.25, blue: 0.14), Color(red: 0.22, green: 0.16, blue: 0.10)],
+        [Color(red: 0.15, green: 0.28, blue: 0.20), Color(red: 0.10, green: 0.19, blue: 0.14)],
+        [Color(red: 0.23, green: 0.23, blue: 0.26), Color(red: 0.16, green: 0.16, blue: 0.18)],
+        [Color(red: 0.28, green: 0.24, blue: 0.18), Color(red: 0.19, green: 0.16, blue: 0.12)],
+        [Color(red: 0.18, green: 0.24, blue: 0.26), Color(red: 0.12, green: 0.16, blue: 0.18)],
+        [Color(red: 0.26, green: 0.26, blue: 0.29), Color(red: 0.18, green: 0.18, blue: 0.20)]
     ]
 
     static func pack(nodes: [SpaceNode], in size: CGSize) -> [PackedBubble] {
@@ -284,11 +285,11 @@ struct SpaceLensView: View {
                     } label: {
                         Text(label)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(active ? 1.0 : 0.72))
+                            .foregroundStyle(active ? ProDark.textPrimary : ProDark.textSecondary)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5)
                             .background(
-                                Capsule().fill(active ? Color(red: 0.28, green: 0.62, blue: 1.0) : Color.white.opacity(0.08))
+                                Capsule().fill(active ? ProDark.controlActive : Color.white.opacity(0.045))
                             )
                     }
                     .buttonStyle(.plain)
@@ -296,7 +297,7 @@ struct SpaceLensView: View {
 
                 Text(state.spaceLensPath.path.replacingOccurrences(of: home.path, with: "~"))
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(ProDark.textTertiary)
                     .lineLimit(1)
                     .truncationMode(.head)
 
@@ -304,25 +305,25 @@ struct SpaceLensView: View {
 
                 if state.isScanningSpace {
                     HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini).tint(.cyan)
+                        ProgressView().controlSize(.mini).tint(ProDark.safeGreen)
                         Text(state.spaceScanProgressText.isEmpty ? "后台更新中..." : state.spaceScanProgressText)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color(red: 0.45, green: 0.86, blue: 1.0))
+                            .foregroundStyle(ProDark.safeGreen)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.cyan.opacity(0.14)))
+                    .background(Capsule().fill(ProDark.safeGreen.opacity(0.14)))
                 } else if let updated = state.spaceCacheUpdatedAt, updated > Date.distantPast {
                     Text("更新于 \(ByteFmt.relativeDate(updated))")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.48))
+                        .foregroundStyle(ProDark.textTertiary)
                 }
 
                 Text("合计 \(ByteFmt.string(state.spaceNodes.reduce(0) { $0 + $1.sizeBytes }))")
                     .font(.caption.weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
+                    .foregroundStyle(ProDark.textPrimary)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 12)
@@ -369,8 +370,12 @@ struct SpaceLensView: View {
                     }
                     .frame(width: 288)
                     .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.black.opacity(0.18))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(ProDark.cardBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(ProDark.hairline, lineWidth: 0.5)
                     )
                 }
                 .padding(.horizontal, 22)
@@ -393,7 +398,7 @@ struct SpaceLensView: View {
             }
         } label: {
             ZStack {
-                // Glossy 3D Translucent Sphere
+                // Crisp Pro Dark Tonal Sphere (zero neon glow)
                 Circle()
                     .fill(
                         LinearGradient(
@@ -402,31 +407,15 @@ struct SpaceLensView: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .opacity(isHovered ? 0.98 : 0.80)
-                    .overlay(
-                        Ellipse()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.42), .clear],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: d * 0.64, height: d * 0.34)
-                            .offset(y: -d * 0.24)
-                    )
+                    .opacity(isHovered ? 1.0 : 0.92)
                     .overlay(
                         Circle()
                             .strokeBorder(
-                                Color.white.opacity(isHovered ? 0.92 : 0.28),
-                                lineWidth: isHovered ? 2.5 : 1.0
+                                isHovered ? ProDark.reviewAmber.opacity(0.85) : ProDark.hairlineStrong,
+                                lineWidth: isHovered ? 1.8 : 1.0
                             )
                     )
-                    .shadow(
-                        color: (bubble.colorPair.first ?? .blue).opacity(isHovered ? 0.72 : 0.30),
-                        radius: isHovered ? 20 : 8,
-                        y: 4
-                    )
+                    .shadow(color: .black.opacity(isHovered ? 0.42 : 0.22), radius: isHovered ? 14 : 6, y: 3)
 
                 VStack(spacing: 2) {
                     if d >= 66 {
@@ -496,9 +485,9 @@ struct SpaceLensView: View {
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule().fill(ProDark.trackMuted)
                         Capsule()
-                            .fill(ratio > 0.35 ? Color(red: 0.98, green: 0.36, blue: 0.56) : Color(red: 0.28, green: 0.72, blue: 1.0))
+                            .fill(ratio > 0.25 ? ProDark.reviewAmber : ProDark.manualGray)
                             .frame(width: max(4, geo.size.width * ratio))
                     }
                 }
@@ -527,7 +516,7 @@ struct SpaceLensView: View {
             } label: {
                 Image(systemName: "trash")
                     .font(.caption)
-                    .foregroundStyle(Color(red: 1.0, green: 0.44, blue: 0.50))
+                    .foregroundStyle(ProDark.destructiveRed.opacity(0.85))
             }
             .buttonStyle(.plain)
             .help(state.deletionMode.shortLabel)
@@ -557,10 +546,10 @@ struct SpaceLensView: View {
                     } label: {
                         Text(kind.rawValue)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(active ? 1.0 : 0.70))
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(active ? ProDark.textPrimary : ProDark.textSecondary)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 5.5)
-                            .background(Capsule().fill(active ? Color(red: 0.28, green: 0.62, blue: 1.0) : Color.white.opacity(0.08)))
+                            .background(Capsule().fill(active ? ProDark.controlActive : Color.white.opacity(0.045)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -588,7 +577,7 @@ struct SpaceLensView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(filteredLargeFiles.enumerated()), id: \.element.id) { idx, file in
                             HStack(spacing: 12) {
-                                CircularCheckButton(isChecked: file.isSelected, accent: Color(red: 0.28, green: 0.62, blue: 1.0)) {
+                                CircularCheckButton(isChecked: file.isSelected, accent: ProDark.reviewAmber) {
                                     if let i = state.largeFiles.firstIndex(where: { $0.id == file.id }) {
                                         state.largeFiles[i].isSelected.toggle()
                                     }
@@ -645,8 +634,12 @@ struct SpaceLensView: View {
                         }
                     }
                     .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.black.opacity(0.16))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(ProDark.cardBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(ProDark.hairline, lineWidth: 0.5)
                     )
                     .padding(.horizontal, 22)
                     .padding(.bottom, 16)
@@ -656,26 +649,29 @@ struct SpaceLensView: View {
             HStack {
                 Text("已选 \(selectedLargeFiles.count) 个大文件 · 预计释放 \(ByteFmt.string(selectedLargeBytes))")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ProDark.textPrimary)
                     .monospacedDigit()
                 Spacer()
                 Button {
                     showBatchCleanConfirm = true
                 } label: {
                     Label("清理选中大文件", systemImage: state.deletionMode.icon)
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color(red: 0.26, green: 0.60, blue: 1.0)))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7.5)
+                        .background(Capsule().fill(state.deletionMode == .permanentDelete ? ProDark.destructiveRed : ProDark.safeGreenFill))
                 }
                 .buttonStyle(.plain)
-                .opacity(selectedLargeFiles.isEmpty || state.isCleaning ? 0.45 : 1.0)
+                .opacity(selectedLargeFiles.isEmpty || state.isCleaning ? 0.42 : 1.0)
                 .disabled(selectedLargeFiles.isEmpty || state.isCleaning)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
-            .background(Color.black.opacity(0.28))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 11)
+            .background(ProDark.dockBg)
+            .overlay(alignment: .top) {
+                Rectangle().fill(ProDark.hairline).frame(height: 1)
+            }
         }
     }
 }

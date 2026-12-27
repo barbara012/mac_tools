@@ -23,6 +23,7 @@ final class AppState {
     let engine = TranslationEngine()
     let hotkeys = HotkeyManager()
     let speech = SpeechService()
+    let updater = MacToolsUpdater(appID: "snaptrans", appDisplayName: "SnapTrans")
 
     var config: AppConfig
 
@@ -78,6 +79,11 @@ final class AppState {
             }
         }
         applyHotkeys()
+        updater.beforeTerminate = { [weak self] in
+            self?.hotkeys.unregisterAll()
+            self?.cancelActiveTranslations()
+        }
+        updater.scheduleAutomaticCheck()
     }
 
     var activePrompt: PromptPreset {
@@ -109,6 +115,11 @@ final class AppState {
     func saveConfig() {
         store.save(config)
         applyHotkeys()
+        updater.beforeTerminate = { [weak self] in
+            self?.hotkeys.unregisterAll()
+            self?.cancelActiveTranslations()
+        }
+        updater.scheduleAutomaticCheck()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

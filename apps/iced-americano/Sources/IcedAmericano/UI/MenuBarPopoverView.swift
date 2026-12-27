@@ -82,6 +82,10 @@ struct MenuBarPopoverView: View {
                 .padding(.top, 7)
                 .padding(.bottom, 5)
 
+            // 5.5 Update Banner (only rendered when a newer release exists)
+            MenuBarUpdateBanner(updater: state.updater)
+                .padding(.horizontal, 10)
+
             // 6. Sleek Action Footer
             footerBar
                 .padding(.horizontal, 10)
@@ -152,7 +156,7 @@ struct MenuBarPopoverView: View {
                     Capsule().fill(
                         state.isRunning
                             ? BrandColors.accentRed.opacity(scheme == .dark ? 0.22 : 0.14)
-                            : BrandColors.accentBlue
+                            : BrandColors.accentGreenFill
                     )
                 )
             }
@@ -237,20 +241,20 @@ struct MenuBarPopoverView: View {
                                 HStack(spacing: 8) {
                                     Text(group.name)
                                         .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                                        .foregroundStyle(isActive ? .white : .primary)
+                                        .foregroundStyle(.primary)
                                         .lineLimit(1)
 
                                     Spacer(minLength: 6)
 
                                     Text(group.now.isEmpty ? "未选择" : group.now)
-                                        .font(.system(size: 11.5, weight: .regular))
-                                        .foregroundStyle(isActive ? Color.white.opacity(0.92) : .secondary)
+                                        .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
+                                        .foregroundStyle(isActive ? BrandColors.accentGreen : .secondary)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
 
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(isActive ? Color.white.opacity(0.85) : Color.secondary.opacity(0.55))
+                                        .foregroundStyle(isActive ? BrandColors.accentGreen : Color.secondary.opacity(0.55))
                                 }
                                 .padding(.horizontal, 10)
                                 .frame(height: 27)
@@ -258,8 +262,8 @@ struct MenuBarPopoverView: View {
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                                         .fill(
                                             isActive
-                                                ? BrandColors.accentBlue
-                                                : (isHovered ? (scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)) : Color.clear)
+                                                ? BrandColors.controlActive(scheme)
+                                                : (isHovered ? (scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)) : Color.clear)
                                         )
                                 )
                                 .contentShape(Rectangle())
@@ -291,13 +295,13 @@ struct MenuBarPopoverView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
-                    Circle().fill(BrandColors.accentBlue).frame(width: 5.5, height: 5.5)
+                    Circle().fill(BrandColors.accentGreen).frame(width: 5.5, height: 5.5)
                     Text("↓ \(Formatters.formatSpeed(state.currentTraffic.downBytesPerSec))")
                         .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
                 }
                 HStack(spacing: 4) {
-                    Circle().fill(BrandColors.accentGreen).frame(width: 5.5, height: 5.5)
+                    Circle().fill(BrandColors.accentOrange).frame(width: 5.5, height: 5.5)
                     Text("↑ \(Formatters.formatSpeed(state.currentTraffic.upBytesPerSec))")
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
@@ -330,10 +334,10 @@ struct MenuBarPopoverView: View {
                     ForEach(items, id: \.name) { item in
                         HStack(spacing: 7) {
                             Text(String(item.name.prefix(1)).uppercased())
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(BrandColors.accentBlue)
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.primary.opacity(0.80))
                                 .frame(width: 17, height: 17)
-                                .background(BrandColors.accentBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                                .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                             Text(item.name)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .lineLimit(1)
@@ -569,10 +573,10 @@ private struct PopoverLatencyBadge: View {
         guard let ms = delayMs else {
             return scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.065)
         }
-        if ms <= 0 { return Color(red: 0.86, green: 0.15, blue: 0.20) }
-        if ms < 160 { return Color(red: 0.28, green: 0.74, blue: 0.24) }
-        if ms < 350 { return Color(red: 0.94, green: 0.62, blue: 0.12) }
-        return Color(red: 0.86, green: 0.15, blue: 0.20)
+        if ms <= 0 { return BrandColors.accentRed }
+        if ms < 160 { return BrandColors.accentGreenFill }
+        if ms < 350 { return BrandColors.accentOrange }
+        return BrandColors.accentRed
     }
 
     private var badgeForeground: Color {
@@ -594,6 +598,36 @@ private struct PopoverLatencyBadge: View {
                 .buttonStyle(.plain)
         } else {
             label
+        }
+    }
+}
+
+private struct MenuBarUpdateBanner: View {
+    @ObservedObject var updater: MacToolsUpdater
+
+    var body: some View {
+        if let rel = updater.status.availableRelease {
+            Button {
+                updater.presentUpdateWindow()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(BrandColors.accentGreen)
+                        .frame(width: 6, height: 6)
+                    Text("发现新版本 v\(rel.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BrandColors.accentGreen)
+                    Spacer()
+                    Text("一键更新")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(BrandColors.accentGreen)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(BrandColors.accentGreen.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(TactileScaleButtonStyle(scale: 0.96))
+            .padding(.bottom, 5)
         }
     }
 }

@@ -85,7 +85,7 @@ struct NetworkToolsView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .background(BrandColors.accentBlue, in: Capsule())
+                    .background(BrandColors.accentGreenFill, in: Capsule())
                     .disabled(ruleTestInput.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(.horizontal, 18)
@@ -346,7 +346,7 @@ struct NetworkToolsView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(BrandColors.accentBlue, in: Capsule())
+                        .background(BrandColors.accentGreenFill, in: Capsule())
                         .disabled(installingHelper)
                     }
 
@@ -486,13 +486,14 @@ struct NetworkToolsView: View {
             HStack(spacing: 12) {
                 AppIconBadge(size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("冰美式 · macOS 27 Spatial Edition")
+                    Text("冰美式 · macOS Pro Dark Edition")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
-                    Text("原生 Swift 6 + Liquid Glass · Apple Silicon ARM64 核心 \(state.coreVersion)")
+                    Text("当前版本 \(state.updater.currentDisplayVersion) · Apple Silicon ARM64 核心 \(state.coreVersion)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                IcedAmericanoUpdateControl(updater: state.updater)
             }
         }
         .padding(18)
@@ -503,5 +504,55 @@ struct NetworkToolsView: View {
         let allRules = ConfigParser.parseOverrideRules(state.localOverrides.prependRules) + state.parsedActiveConfig.rules
         ruleTestResult = ConfigParser.matchDomainRule(rules: allRules, input: ruleTestInput)
         hasTestedRule = true
+    }
+}
+
+private struct IcedAmericanoUpdateControl: View {
+    @ObservedObject var updater: MacToolsUpdater
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let rel = updater.status.availableRelease {
+                Button {
+                    updater.presentUpdateWindow()
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(BrandColors.accentGreen)
+                            .frame(width: 6, height: 6)
+                        Text("一键更新 v\(rel.version)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7.5)
+                    .background(BrandColors.accentGreenFill, in: Capsule())
+                }
+                .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
+            } else {
+                if case .upToDate = updater.status {
+                    Text("已是最新")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(BrandColors.accentGreen)
+                } else if case .checking = updater.status {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.72)
+                }
+                Button {
+                    updater.checkForUpdates(manual: true, openWindow: true)
+                } label: {
+                    Text("检查更新")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(BrandColors.panelRecessed(scheme), in: Capsule())
+                }
+                .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
+                .disabled(updater.status.isBusy)
+            }
+        }
     }
 }

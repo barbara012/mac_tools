@@ -83,7 +83,7 @@ struct InstallersView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(state.installerFiles.enumerated()), id: \.element.id) { idx, file in
                             HStack(spacing: 12) {
-                                CircularCheckButton(isChecked: file.isSelected, accent: Color(red: 1.0, green: 0.60, blue: 0.20)) {
+                                CircularCheckButton(isChecked: file.isSelected, accent: ProDark.reviewAmber) {
                                     if let i = state.installerFiles.firstIndex(where: { $0.id == file.id }) {
                                         state.installerFiles[i].isSelected.toggle()
                                     }
@@ -100,11 +100,11 @@ struct InstallersView: View {
                                             .foregroundStyle(.white)
                                             .lineLimit(1)
                                         Text(file.url.pathExtension.uppercased())
-                                            .font(.system(size: 10, weight: .bold))
+                                            .font(.system(size: 10, weight: .semibold))
                                             .padding(.horizontal, 6.5)
                                             .padding(.vertical, 1.5)
-                                            .background(Capsule().fill(Color.orange.opacity(0.22)))
-                                            .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.28))
+                                            .background(Capsule().fill(ProDark.reviewAmber.opacity(0.16)))
+                                            .foregroundStyle(ProDark.reviewAmber)
                                     }
                                     Text(file.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~"))
                                         .font(.caption)
@@ -150,8 +150,12 @@ struct InstallersView: View {
                         }
                     }
                     .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.black.opacity(0.16))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(ProDark.cardBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(ProDark.hairline, lineWidth: 0.5)
                     )
                     .padding(.horizontal, 22)
                     .padding(.bottom, 16)
@@ -161,7 +165,7 @@ struct InstallersView: View {
             HStack {
                 Text("共 \(state.installerFiles.count) 个（\(ByteFmt.string(totalBytes))） · 已选 \(selectedFiles.count) 个（\(ByteFmt.string(selectedBytes))）")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ProDark.textPrimary)
                     .monospacedDigit()
                 Spacer()
                 Button {
@@ -169,28 +173,24 @@ struct InstallersView: View {
                     showConfirm = true
                 } label: {
                     Label("清理已选安装包", systemImage: state.deletionMode.icon)
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7.5)
                         .background(
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color(red: 1.0, green: 0.60, blue: 0.22), Color(red: 0.94, green: 0.34, blue: 0.34)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
+                            Capsule().fill(state.deletionMode == .permanentDelete ? ProDark.destructiveRed : ProDark.safeGreenFill)
                         )
-                        .opacity(selectedFiles.isEmpty || state.isCleaning ? 0.42 : 1.0)
+                        .opacity(selectedFiles.isEmpty || state.isCleaning ? 0.40 : 1.0)
                 }
                 .buttonStyle(.plain)
                 .disabled(selectedFiles.isEmpty || state.isCleaning)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 13)
-            .background(Color.black.opacity(0.28))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 11)
+            .background(ProDark.dockBg)
+            .overlay(alignment: .top) {
+                Rectangle().fill(ProDark.hairline).frame(height: 1)
+            }
         }
         .onAppear {
             if !state.hasScannedInstallers && !state.isScanningInstallers {

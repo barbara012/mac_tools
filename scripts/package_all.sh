@@ -272,7 +272,7 @@ for idx in "${SELECTED_INDICES[@]}"; do
     DMG_FILES+=("$dmg")
 done
 
-# 4. Create combined zip, checksums & dynamic GitHub Release notes
+# 4. Create combined zip, checksums, versions.json & dynamic GitHub Release notes
 (
     cd "$OUT_DIR"
     rm -f SHA256SUMS.txt
@@ -285,6 +285,70 @@ done
         shasum -a 256 "${DMG_FILES[@]}" > SHA256SUMS.txt
     fi
 )
+
+echo "==> Generating versions.json for in-app update checks..."
+EFFECTIVE_TAG="${RELEASE_TAG:-}"
+if [ -z "$EFFECTIVE_TAG" ]; then
+    EFFECTIVE_TAG="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)"
+fi
+VERSIONS_META_TSV="$OUT_DIR/_versions_meta.tsv"
+: > "$VERSIONS_META_TSV"
+for idx in "${SELECTED_INDICES[@]}"; do
+    id="${APP_IDS[$idx]}"
+    bundle="${APP_BUNDLES[$idx]}"
+    dmg="${APP_DMGS[$idx]}"
+    min_os="${APP_MIN_OS[$idx]}"
+    plist="$ROOT/apps/$id/dist/$bundle/Contents/Info.plist"
+    short_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null || echo "0.0.0")"
+    build_num="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist" 2>/dev/null || echo "0")"
+    dmg_sha="$(shasum -a 256 "$OUT_DIR/$dmg" | awk '{print $1}')"
+    dmg_size="$(stat -f%z "$OUT_DIR/$dmg" 2>/dev/null || wc -c < "$OUT_DIR/$dmg" | tr -d ' ')"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$id" "$bundle" "$short_ver" "$build_num" "$min_os" "$dmg" "$dmg_sha" "$dmg_size" >> "$VERSIONS_META_TSV"
+done
+
+python3 - "$VERSIONS_META_TSV" "$OUT_DIR/versions.json" "$REPO_SLUG" "$EFFECTIVE_TAG" << 'PYEOF'
+import datetime, json, sys
+
+tsv_path, out_path, repo_slug, tag = sys.argv[1:5]
+apps = {}
+with open(tsv_path, "r", encoding="utf-8") as f:
+    for raw in f:
+        line = raw.rstrip("\n")
+        if not line:
+            continue
+        app_id, bundle, ver, build_str, min_os, dmg, sha, size_str = line.split("\t")
+        try:
+            build_int = int(build_str)
+        except ValueError:
+            build_int = 0
+        if tag:
+            dl_url = f"https://github.com/{repo_slug}/releases/download/{tag}/{dmg}"
+        else:
+            dl_url = f"https://github.com/{repo_slug}/releases/latest/download/{dmg}"
+        apps[app_id] = {
+            "app_bundle": bundle,
+            "version": ver,
+            "build": build_int,
+            "min_macos": int(min_os),
+            "dmg": dmg,
+            "download_url": dl_url,
+            "sha256": sha,
+            "size_bytes": int(size_str),
+        }
+
+payload = {
+    "schema_version": 1,
+    "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "release_tag": tag if tag else "latest",
+    "release_url": f"https://github.com/{repo_slug}/releases/tag/{tag}" if tag else f"https://github.com/{repo_slug}/releases/latest",
+    "apps": apps,
+}
+with open(out_path, "w", encoding="utf-8") as out:
+    json.dump(payload, out, indent=2, ensure_ascii=False)
+    out.write("\n")
+PYEOF
+rm -f "$VERSIONS_META_TSV"
 
 NOTES="$OUT_DIR/RELEASE_NOTES.md"
 {

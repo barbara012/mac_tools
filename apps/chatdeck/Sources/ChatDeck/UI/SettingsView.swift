@@ -191,8 +191,56 @@ struct SettingsView: View {
             } header: {
                 Text("已整合的应用（可在侧边栏直接拖拽排序）")
             }
+
+            // Software Update Section
+            Section("版本与更新") {
+                ChatDeckUpdateRow(updater: ChatDeckAppDelegate.updater)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 560)
+        .frame(width: 540, height: 610)
+    }
+}
+
+private struct ChatDeckUpdateRow: View {
+    @ObservedObject var updater: MacToolsUpdater
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("ChatDeck \(updater.currentDisplayVersion)")
+                        .font(.body.weight(.medium))
+                        .monospacedDigit()
+                    if let rel = updater.status.availableRelease {
+                        Text("可更新至 \(rel.displayVersion)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.188, green: 0.820, blue: 0.345))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color(red: 0.188, green: 0.820, blue: 0.345).opacity(0.14), in: Capsule())
+                    }
+                }
+                Text("每 24 小时自动检查 GitHub Releases，支持应用内 SHA-256 校验与一键替换重启。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            if updater.status.availableRelease != nil {
+                Button("一键下载更新") {
+                    updater.presentUpdateWindow()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.157, green: 0.718, blue: 0.318))
+            } else {
+                Button(updater.status == .checking ? "检查中…" : "检查更新") {
+                    updater.checkForUpdates(manual: true, openWindow: true)
+                }
+                .disabled(updater.status.isBusy)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

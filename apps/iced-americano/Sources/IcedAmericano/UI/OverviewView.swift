@@ -96,96 +96,59 @@ struct OverviewView: View {
 
     private var telemetryHorizonStage: some View {
         let activeBlend = state.isRunning ? 1.0 : Double(min(max(ignitionProgress, 0), 1))
-        let showDarkHorizon = state.isRunning || activeBlend > 0.42
         let primaryExit = state.proxyGroups.first?.now ?? "DIRECT"
 
         return ZStack {
-            // Sculpted architectural resting surface (no live backdrop blur inside scroll view)
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
+            // Calm matte Pro Dark charcoal card (zero glaring blue gradient wall!)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(BrandColors.panelSurface(scheme))
 
-            // Warm subtle espresso/sapphire ambient aura even at rest so idle card has rich spatial depth
+            // Whisper-subtle ambient corner wash (emerald green when running, warm espresso when idle)
             RadialGradient(
                 colors: [
-                    (scheme == .dark ? BrandColors.accentCoffee.opacity(0.16) : BrandColors.accentBlue.opacity(0.065)),
+                    (state.isRunning || activeBlend > 0.3
+                        ? BrandColors.accentGreen.opacity(scheme == .dark ? 0.11 * max(activeBlend, 0.35) : 0.08 * activeBlend)
+                        : BrandColors.accentCoffee.opacity(scheme == .dark ? 0.07 : 0.05)),
                     .clear
                 ],
-                center: UnitPoint(x: 0.12, y: 0.85),
-                startRadius: 10,
-                endRadius: 340
-            )
-            .opacity(1.0 - activeBlend)
-
-            // Continuous electric obsidian-cobalt flood driven by running state OR slide-to-ignite progress
-            LinearGradient(
-                colors: scheme == .dark
-                    ? [
-                        Color(red: 0.03, green: 0.14, blue: 0.36),
-                        Color(red: 0.02, green: 0.09, blue: 0.24),
-                        Color(red: 0.02, green: 0.05, blue: 0.13)
-                    ]
-                    : [
-                        Color(red: 0.04, green: 0.44, blue: 0.98),
-                        Color(red: 0.02, green: 0.30, blue: 0.82),
-                        Color(red: 0.02, green: 0.19, blue: 0.58)
-                    ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .opacity(activeBlend)
-
-            // Ambient radial light orb behind live download digits
-            RadialGradient(
-                colors: [
-                    BrandColors.accentElectric.opacity(0.24 * activeBlend),
-                    BrandColors.accentBlue.opacity(0.08 * activeBlend),
-                    .clear
-                ],
-                center: UnitPoint(x: 0.18, y: 0.42),
-                startRadius: 10,
+                center: .topLeading,
+                startRadius: 16,
                 endRadius: 340
             )
 
-            // Living Ocean Telemetry Waveform (isolated leaf + pure CoreAnimation -> 0 SwiftUI layout cost!)
+            // Living Telemetry Waveform (Apple Green Download + Warm Amber Upload)
             if activeBlend > 0.04 {
                 HorizonWaveformLeaf(state: state, isActiveTab: isActiveTab)
-                    .padding(.top, 46)
-                    .opacity(state.isRunning ? 1.0 : activeBlend * 0.55)
+                    .padding(.top, 52)
+                    .opacity(state.isRunning ? 0.92 : activeBlend * 0.50)
             }
 
             VStack(spacing: 0) {
                 // Top telemetry header row
                 HStack(alignment: .center) {
                     HStack(spacing: 9) {
-                        ZStack {
-                            if state.isRunning {
-                                Circle()
-                                    .fill(BrandColors.accentGreen.opacity(0.32))
-                                    .frame(width: 15, height: 15)
-                            }
-                            Circle()
-                                .fill(state.isRunning ? BrandColors.accentGreen : (activeBlend > 0.35 ? BrandColors.accentElectric : BrandColors.accentCoffee))
-                                .frame(width: 8, height: 8)
-                        }
+                        Circle()
+                            .fill(state.isRunning ? BrandColors.accentGreen : (activeBlend > 0.35 ? BrandColors.accentGreen : BrandColors.accentCoffee))
+                            .frame(width: 7.5, height: 7.5)
                         Text(state.isRunning ? "实时通量" : (activeBlend > 0.5 ? "松手立即启动" : "就绪 · \(state.settings.outboundMode.label)"))
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(showDarkHorizon ? Color.white.opacity(0.92) : Color.primary)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
 
                         if state.isRunning && state.settings.enhancedModeEnabled {
                             Text("KERNEL TUN")
-                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                                .foregroundStyle(Color(red: 0.48, green: 1.0, blue: 0.72))
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(BrandColors.accentGreen)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Color.white.opacity(0.14), in: Capsule())
+                                .background(BrandColors.accentGreen.opacity(0.14), in: Capsule())
                         }
                         if state.isRunning && state.settings.systemProxyEnabled {
                             Text(verbatim: "PROXY :\(state.effectiveMixedPort)")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundStyle(Color.white.opacity(0.84))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Color.white.opacity(0.12), in: Capsule())
+                                .background(BrandColors.pill(scheme), in: Capsule())
                         }
                     }
 
@@ -199,24 +162,24 @@ struct OverviewView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "stop.fill")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 9.5, weight: .bold))
                                     Text("停止")
-                                        .font(.system(size: 12, weight: .bold))
+                                        .font(.system(size: 12, weight: .semibold))
                                 }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.18), in: Capsule())
+                                .foregroundStyle(BrandColors.accentRed)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 5.5)
+                                .background(BrandColors.accentRed.opacity(0.14), in: Capsule())
                             }
                             .buttonStyle(TactileScaleButtonStyle(scale: 0.92))
                         }
                     } else {
                         Text(verbatim: "\(state.activeProfile.proxyCount) 节点 · \(state.activeProfile.groupCount) 策略组 · \(state.activeProfile.ruleCount) 规则")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(showDarkHorizon ? Color.white.opacity(0.75) : Color.secondary)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(showDarkHorizon ? Color.white.opacity(0.14) : BrandColors.panelRecessed(scheme), in: Capsule())
+                            .background(BrandColors.panelRecessed(scheme), in: Capsule())
                     }
                 }
 
@@ -227,16 +190,15 @@ struct OverviewView: View {
                 } else {
                     HStack(alignment: .center, spacing: 24) {
                         HStack(spacing: 16) {
-                            AppIconBadge(size: 54)
-                                .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
+                            AppIconBadge(size: 52)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("冰美式 · \(primaryExit)")
-                                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                                    .foregroundStyle(showDarkHorizon ? Color.white : Color.primary)
+                                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 Text(verbatim: "本地混合端口 :\(state.effectiveMixedPort) · 原生 ARM64 并发转发与内核 TUN")
                                     .font(.system(size: 12.5))
-                                    .foregroundStyle(showDarkHorizon ? Color.white.opacity(0.80) : Color.secondary)
+                                    .foregroundStyle(.secondary)
                             }
                         }
 
@@ -248,23 +210,20 @@ struct OverviewView: View {
                         ) {
                             state.toggleStartStop()
                         }
-                        .frame(width: 318, height: 52)
+                        .frame(width: 300, height: 48)
                     }
                 }
             }
             .padding(.horizontal, 22)
-            .padding(.vertical, 20)
+            .padding(.vertical, 19)
         }
-        .frame(height: state.isRunning ? 228 : 158)
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(
-            color: state.isRunning
-                ? BrandColors.accentBlue.opacity(scheme == .dark ? 0.34 : 0.24)
-                : Color.black.opacity(scheme == .dark ? 0.32 : 0.055),
-            radius: 20,
-            y: 8
+        .frame(height: state.isRunning ? 224 : 154)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(BrandColors.hairline(scheme), lineWidth: 0.5)
         )
-        .animation(.spring(response: 0.44, dampingFraction: 0.78), value: state.isRunning)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .animation(.spring(response: 0.42, dampingFraction: 0.80), value: state.isRunning)
     }
 
     // MARK: - Column 1: Dual Mode Reactor
@@ -342,13 +301,12 @@ struct OverviewView: View {
         Button(action: action) {
             HStack(spacing: 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(isOn ? tint : tint.opacity(0.14))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(isOn ? tint.opacity(0.18) : BrandColors.pill(scheme))
                         .frame(width: 34, height: 34)
-                        .shadow(color: isOn ? tint.opacity(0.42) : .clear, radius: 7, y: 2)
                     Image(systemName: icon)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(isOn ? .white : tint)
+                        .foregroundStyle(isOn ? tint : .secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -628,9 +586,9 @@ private struct HorizonUptimeLeaf: View {
         // Driven by existing 1Hz traffic timestamp — ZERO SwiftUI TimelineView DisplayLink hooks!
         let now = Date(timeIntervalSinceReferenceDate: state.currentTraffic.timestamp)
         Text(Formatters.formatUptime(since: state.connectedSince, now: now))
-            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
             .monospacedDigit()
-            .foregroundStyle(Color.white.opacity(0.84))
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -642,32 +600,32 @@ private struct HorizonLiveMetricsLeaf: View {
             HStack(alignment: .lastTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Circle().fill(BrandColors.accentElectric).frame(width: 6.5, height: 6.5)
+                        Circle().fill(BrandColors.accentGreen).frame(width: 6.5, height: 6.5)
                         Text("DOWNLOAD")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .tracking(1.1)
-                            .foregroundStyle(Color.white.opacity(0.68))
+                            .foregroundStyle(.secondary)
                     }
                     Text(Formatters.formatSpeed(state.currentTraffic.downBytesPerSec))
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
+                        .font(.system(size: 46, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                 }
 
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: 6) {
-                        Circle().fill(BrandColors.accentGreen).frame(width: 6.5, height: 6.5)
+                        Circle().fill(BrandColors.accentOrange).frame(width: 6.5, height: 6.5)
                         Text("UPLOAD")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .tracking(1.1)
-                            .foregroundStyle(Color.white.opacity(0.68))
+                            .foregroundStyle(.secondary)
                     }
                     Text(Formatters.formatSpeed(state.currentTraffic.upBytesPerSec))
-                        .font(.system(size: 26, weight: .semibold, design: .rounded))
+                        .font(.system(size: 25, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(.primary.opacity(0.90))
                 }
             }
 
@@ -683,7 +641,7 @@ private struct HorizonLiveMetricsLeaf: View {
                 Spacer()
                 Text("核心 \(state.coreVersion)")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.60))
+                    .foregroundStyle(.tertiary)
             }
         }
     }
@@ -692,11 +650,11 @@ private struct HorizonLiveMetricsLeaf: View {
         VStack(alignment: .leading, spacing: 1.5) {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(Color.white.opacity(0.95))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
         }
     }
@@ -846,16 +804,10 @@ private struct SlideToIgniteControl: View {
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(morphWhite ? Color.white.opacity(0.16) : BrandColors.panelRecessed(scheme))
+                    .fill(BrandColors.panelRecessed(scheme))
 
                 Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [BrandColors.accentBlue.opacity(0.35), BrandColors.accentElectric.opacity(0.55)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
+                    .fill(BrandColors.accentGreen.opacity(0.24))
                     .frame(width: knobW + offsetX + pad)
                     .opacity(Double(progress))
 
@@ -863,11 +815,11 @@ private struct SlideToIgniteControl: View {
                     Spacer()
                     HStack(spacing: 4) {
                         Text("滑动或点击启动")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .medium))
                         Image(systemName: "chevron.right.2")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .foregroundStyle(morphWhite ? Color.white.opacity(0.75) : Color.secondary)
+                    .foregroundStyle(Color.secondary)
                     .opacity(Double(1.0 - min(progress * 1.6, 1.0)))
                     .padding(.trailing, 18)
                 }
@@ -877,21 +829,16 @@ private struct SlideToIgniteControl: View {
                         ProgressView().controlSize(.small).scaleEffect(0.7)
                     } else {
                         Image(systemName: morphWhite ? "checkmark" : "bolt.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                     }
                     Text(isStarting ? "启动中" : (morphWhite ? "松手" : "启动"))
-                        .font(.system(size: 13.5, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                 }
-                .foregroundStyle(morphWhite ? BrandColors.accentBlue : .white)
+                .foregroundStyle(.white)
                 .frame(width: knobW, height: geo.size.height - pad * 2)
                 .background(
                     Capsule()
-                        .fill(
-                            morphWhite
-                                ? AnyShapeStyle(Color.white)
-                                : AnyShapeStyle(LinearGradient(colors: [BrandColors.accentBlue, Color(red: 0.02, green: 0.36, blue: 0.90)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        )
-                        .shadow(color: BrandColors.accentBlue.opacity(0.36), radius: 10, y: 3)
+                        .fill(BrandColors.accentGreenFill)
                 )
                 .scaleEffect(x: isDragging ? 1.04 : 1.0, y: isDragging ? 0.95 : 1.0)
                 .offset(x: pad + offsetX)

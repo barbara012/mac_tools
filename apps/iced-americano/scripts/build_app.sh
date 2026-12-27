@@ -157,9 +157,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key>
     <string>com.icedamericano.mac</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.1</string>
+    <string>1.2.0</string>
     <key>CFBundleExecutable</key>
     <string>IcedAmericano</string>
     <key>CFBundlePackageType</key>
@@ -198,7 +198,17 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP_BUNDLE"
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -p codesigning 2>/dev/null | awk -F'"' '/MacTools Local Signer/{print $2; exit}' || true)"
+fi
+if [ -n "$SIGN_ID" ]; then
+    echo "==> Signing ${APP_NAME}.app with identity: $SIGN_ID..."
+    codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"
+else
+    echo "==> Ad-hoc signing ${APP_NAME}.app..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 echo "✅ Built successfully: $APP_BUNDLE"
 du -sh "$APP_BUNDLE"

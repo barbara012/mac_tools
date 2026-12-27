@@ -77,11 +77,7 @@ struct ProfilesRulesView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7.5)
-                                .background(
-                                    LinearGradient(colors: [BrandColors.accentBlue, Color(red: 0.02, green: 0.38, blue: 0.92)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    in: Capsule()
-                                )
-                                .shadow(color: BrandColors.accentBlue.opacity(0.30), radius: 8, y: 3)
+                                .background(BrandColors.accentGreenFill, in: Capsule())
                         }
                         .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
                     } else if subTab == 1 {
@@ -181,12 +177,12 @@ struct ProfilesRulesView: View {
                             .fill(
                                 RadialGradient(
                                     colors: [
-                                        BrandColors.accentBlue.opacity(scheme == .dark ? 0.24 : 0.14),
-                                        BrandColors.accentBlue.opacity(0.02)
+                                        BrandColors.accentGreen.opacity(scheme == .dark ? 0.11 : 0.07),
+                                        Color.clear
                                     ],
                                     center: .topLeading,
                                     startRadius: 8,
-                                    endRadius: 320
+                                    endRadius: 300
                                 )
                             )
                     }
@@ -497,22 +493,14 @@ struct ProfilesRulesView: View {
                     .frame(height: 34)
                     .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-                    // Primary Gradient Action Pill
+                    // Primary Action Pill
                     Button { addQuickOverrideRule() } label: {
                         Text("添加")
                             .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                             .frame(height: 34)
-                            .background(
-                                LinearGradient(
-                                    colors: [BrandColors.accentBlue, Color(red: 0.02, green: 0.38, blue: 0.92)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                in: Capsule()
-                            )
-                            .shadow(color: BrandColors.accentBlue.opacity(0.26), radius: 6, y: 2)
+                            .background(BrandColors.accentGreenFill, in: Capsule())
                     }
                     .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
                     .opacity(newRuleMatcher.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
@@ -625,15 +613,7 @@ struct ProfilesRulesView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 9.5)
-                        .background(
-                            LinearGradient(
-                                colors: [BrandColors.accentBlue, Color(red: 0.02, green: 0.38, blue: 0.92)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            in: Capsule()
-                        )
-                        .shadow(color: BrandColors.accentBlue.opacity(0.30), radius: 8, y: 3)
+                        .background(BrandColors.accentGreenFill, in: Capsule())
                 }
                 .buttonStyle(TactileScaleButtonStyle(scale: 0.95))
             }
@@ -644,7 +624,7 @@ struct ProfilesRulesView: View {
         switch policy.uppercased() {
         case "DIRECT": return BrandColors.accentGreen
         case "REJECT", "REJECT-DROP": return BrandColors.accentRed
-        default: return BrandColors.accentBlue
+        default: return BrandColors.accentOrange
         }
     }
 

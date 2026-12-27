@@ -35,12 +35,14 @@ struct AppUninstallerView: View {
 
             HStack(spacing: 12) {
                 appListPane
-                    .frame(width: 236)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.18)))
+                    .frame(width: 238)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(ProDark.cardBg))
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(ProDark.hairline, lineWidth: 0.5))
 
                 artifactInspectorPane
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.16)))
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(ProDark.cardBg))
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(ProDark.hairline, lineWidth: 0.5))
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
@@ -85,7 +87,7 @@ struct AppUninstallerView: View {
 
             Spacer()
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(AppSort.allCases) { s in
                     let active = (sortMode == s)
                     Button {
@@ -94,25 +96,26 @@ struct AppUninstallerView: View {
                     } label: {
                         Text(s.rawValue)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(active ? 1.0 : 0.65))
+                            .foregroundStyle(active ? ProDark.textPrimary : ProDark.textSecondary)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5.5)
-                            .background(Capsule().fill(active ? Color.white.opacity(0.20) : Color.clear))
+                            .background(Capsule().fill(active ? ProDark.controlActive : Color.clear))
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(3)
-            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .padding(2.5)
+            .background(Capsule().fill(ProDark.controlFill))
 
             Button {
                 SoundCue.playTick()
                 state.scanInstalledAppsNow(force: true)
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.white.opacity(0.11)))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ProDark.textPrimary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(ProDark.controlFill))
             }
             .buttonStyle(.plain)
             .disabled(state.isScanningApps || state.isCleaning)
@@ -188,15 +191,14 @@ struct AppUninstallerView: View {
                             .lineLimit(1)
                         if app.isRunning {
                             Circle()
-                                .fill(Color(red: 0.22, green: 0.94, blue: 0.66))
+                                .fill(ProDark.safeGreen)
                                 .frame(width: 6, height: 6)
-                                .shadow(color: .mint, radius: 3)
                                 .help("正在运行")
                         }
                     }
                     Text(app.version.isEmpty ? app.bundleID : "v\(app.version)")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.52))
+                        .foregroundStyle(ProDark.textTertiary)
                         .lineLimit(1)
                 }
 
@@ -205,13 +207,13 @@ struct AppUninstallerView: View {
                 Text(ByteFmt.compactGB(app.totalBytes))
                     .font(.system(size: 12, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color(red: 0.34, green: 0.96, blue: 0.78) : .white.opacity(0.70))
+                    .foregroundStyle(isSelected ? ProDark.textPrimary : ProDark.textSecondary)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isSelected ? ProDark.controlFill : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -227,31 +229,25 @@ struct AppUninstallerView: View {
                 // Hero App Header (Responsive — zero right-edge clipping at narrow widths!)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(Color(red: 0.18, green: 0.88, blue: 0.68).opacity(0.24))
-                                .frame(width: 58, height: 58)
-                                .blur(radius: 8)
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: app.appPath))
-                                .resizable()
-                                .frame(width: 50, height: 50)
-                        }
-                        .fixedSize()
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.appPath))
+                            .resizable()
+                            .frame(width: 48, height: 48)
+                            .fixedSize()
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 7) {
                                 Text(app.name)
                                     .font(.system(size: 18, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(ProDark.textPrimary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.82)
                                 if app.isRunning {
                                     Label("运行中", systemImage: "circle.fill")
-                                        .font(.caption2.weight(.bold))
+                                        .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2.5)
-                                        .background(Capsule().fill(Color.mint.opacity(0.20)))
-                                        .foregroundStyle(Color(red: 0.30, green: 0.96, blue: 0.76))
+                                        .background(Capsule().fill(ProDark.safeGreen.opacity(0.16)))
+                                        .foregroundStyle(ProDark.safeGreen)
                                         .fixedSize()
                                 }
                             }
@@ -286,7 +282,7 @@ struct AppUninstallerView: View {
                             .lineLimit(1)
                         Text("· 关联 \(max(0, app.artifacts.count - 1)) 处（\(ByteFmt.string(app.associatedBytes))）")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.30))
+                            .foregroundStyle(ProDark.reviewAmber)
                             .lineLimit(1)
 
                         Spacer(minLength: 6)
@@ -395,22 +391,12 @@ struct AppUninstallerView: View {
                             Image(systemName: "trash.slash.fill")
                             Text("彻底卸载")
                         }
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color(red: 1.0, green: 0.34, blue: 0.44), Color(red: 0.86, green: 0.16, blue: 0.32)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .shadow(color: Color.pink.opacity(0.45), radius: 10, y: 4)
-                        )
-                        .opacity(app.selectedArtifacts.isEmpty || state.isCleaning ? 0.42 : 1.0)
+                        .background(Capsule().fill(ProDark.destructiveRed))
+                        .opacity(app.selectedArtifacts.isEmpty || state.isCleaning ? 0.40 : 1.0)
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
@@ -418,7 +404,7 @@ struct AppUninstallerView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
-                .background(Color.black.opacity(0.22))
+                .background(ProDark.dockBg)
             }
         } else {
             ContentUnavailableView(

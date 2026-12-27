@@ -26,13 +26,13 @@ enum NavigationTab: String, CaseIterable, Identifiable {
 
     var accent: Color {
         switch self {
-        case .overview: return Color(red: 0.0, green: 0.68, blue: 0.88)
-        case .deepClean: return Color(red: 0.08, green: 0.72, blue: 0.56)
-        case .uninstaller: return Color(red: 0.90, green: 0.30, blue: 0.38)
-        case .spaceLens: return Color(red: 0.22, green: 0.50, blue: 0.96)
-        case .wechatSpace: return Color(red: 0.12, green: 0.84, blue: 0.54)
-        case .installers: return Color(red: 0.94, green: 0.52, blue: 0.12)
-        case .history: return Color(red: 0.44, green: 0.38, blue: 0.92)
+        case .overview: return ProDark.safeGreen
+        case .deepClean: return ProDark.safeGreen
+        case .uninstaller: return ProDark.reviewAmber
+        case .spaceLens: return ProDark.manualGray
+        case .wechatSpace: return ProDark.safeGreen
+        case .installers: return ProDark.reviewAmber
+        case .history: return ProDark.manualGray
         }
     }
 }
@@ -62,12 +62,14 @@ enum RiskLevel: String, Codable, CaseIterable, Comparable {
     case safe = "安全"
     case developer = "开发"
     case caution = "谨慎"
+    case reportOnly = "仅透视"
 
     var sortOrder: Int {
         switch self {
         case .safe: return 0
         case .developer: return 1
         case .caution: return 2
+        case .reportOnly: return 3
         }
     }
 
@@ -77,9 +79,10 @@ enum RiskLevel: String, Codable, CaseIterable, Comparable {
 
     var color: Color {
         switch self {
-        case .safe: return Color(red: 0.12, green: 0.70, blue: 0.40)
-        case .developer: return Color(red: 0.38, green: 0.42, blue: 0.94)
-        case .caution: return Color(red: 0.92, green: 0.54, blue: 0.10)
+        case .safe: return ProDark.safeGreen
+        case .developer: return ProDark.reviewAmber
+        case .caution: return ProDark.cautionOrange
+        case .reportOnly: return ProDark.manualGray
         }
     }
 
@@ -91,6 +94,8 @@ enum RiskLevel: String, Codable, CaseIterable, Comparable {
 enum JunkCategory: String, CaseIterable, Identifiable, Codable {
     case appCaches = "应用与浏览器缓存"
     case devJunk = "开发者构建垃圾"
+    case aiAndContainers = "AI 模型与容器"
+    case systemData = "系统数据透视"
     case containerCaches = "沙盒容器缓存"
     case logsAndCrash = "系统日志与崩溃报告"
     case appLeftovers = "卸载残留（全目录）"
@@ -102,6 +107,8 @@ enum JunkCategory: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .appCaches: return "internaldrive"
         case .devJunk: return "hammer.fill"
+        case .aiAndContainers: return "cpu.fill"
+        case .systemData: return "externaldrive.badge.timemachine"
         case .containerCaches: return "cube.box.fill"
         case .logsAndCrash: return "doc.text.magnifyingglass"
         case .appLeftovers: return "bandage.fill"
@@ -111,23 +118,52 @@ enum JunkCategory: String, CaseIterable, Identifiable, Codable {
 
     var color: Color {
         switch self {
-        case .appCaches: return Color(red: 0.0, green: 0.68, blue: 0.88)
-        case .devJunk: return Color(red: 0.38, green: 0.42, blue: 0.94)
-        case .containerCaches: return Color(red: 0.06, green: 0.70, blue: 0.62)
-        case .logsAndCrash: return Color(red: 0.22, green: 0.50, blue: 0.96)
-        case .appLeftovers: return Color(red: 0.94, green: 0.52, blue: 0.12)
-        case .trashAndSnapshots: return Color(red: 0.90, green: 0.30, blue: 0.44)
+        case .appCaches: return ProDark.safeGreen
+        case .devJunk: return ProDark.reviewAmber
+        case .aiAndContainers: return ProDark.reviewAmber
+        case .systemData: return ProDark.manualGray
+        case .containerCaches: return ProDark.safeGreen
+        case .logsAndCrash: return ProDark.safeGreen
+        case .appLeftovers: return ProDark.cautionOrange
+        case .trashAndSnapshots: return ProDark.safeGreen
         }
     }
 
     var subtitle: String {
         switch self {
         case .appCaches: return "应用临时缓存，清理后会在下次打开时按需重建"
-        case .devJunk: return "Xcode、Gradle、npm、pip/uv、Homebrew、.cache 与 C++ 编译中间产物"
+        case .devJunk: return "Xcode、Gradle、npm、pip/uv、Homebrew、.cache 与编译产物"
+        case .aiAndContainers: return "Ollama 逐模型、Hugging Face、LM Studio 与 Docker/OrbStack"
+        case .systemData: return "SwiftPM、模拟器运行时、iOS 备份、虚拟机镜像与系统交换区"
         case .containerCaches: return "仅清理沙盒容器内的 Caches 目录，不碰文档与聊天数据库"
         case .logsAndCrash: return "系统与应用的旧日志文件及崩溃诊断报告"
         case .appLeftovers: return "跨 10+ 系统目录匹配已卸载软件遗留的偏好、容器、缓存与自启项"
         case .trashAndSnapshots: return "废纸篓文件与时间机器 APFS 本地快照"
+        }
+    }
+}
+
+/// Strictly allowlisted native CLI actions (never executes arbitrary shell strings).
+enum SafeCommandAction: Hashable, Codable, Sendable {
+    case ollamaRemoveModel(String)
+    case simctlDeleteUnavailable
+    case dockerBuilderPrune
+    case dockerImagePrune
+    case thinSnapshots(Int64)
+
+    var commandString: String {
+        switch self {
+        case .ollamaRemoveModel(let model):
+            return "ollama rm \(model)"
+        case .simctlDeleteUnavailable:
+            return "xcrun simctl delete unavailable"
+        case .dockerBuilderPrune:
+            return "docker builder prune -f"
+        case .dockerImagePrune:
+            return "docker image prune -f"
+        case .thinSnapshots(let bytes):
+            let amount = max(20_000_000_000, bytes)
+            return "tmutil thinlocalsnapshots / \(amount) 4"
         }
     }
 }
@@ -138,6 +174,8 @@ enum JunkActionKind: String, Codable {
     case deleteBundleOfPaths
     case emptyTrash
     case thinSnapshots
+    case runSafeCommand
+    case reportOnly
 }
 
 struct JunkItem: Identifiable, Hashable {
@@ -151,6 +189,7 @@ struct JunkItem: Identifiable, Hashable {
     let sizeBytes: Int64
     let fileCount: Int
     let actionKind: JunkActionKind
+    let safeCommand: SafeCommandAction?
     var isSelected: Bool
 
     init(
@@ -164,6 +203,7 @@ struct JunkItem: Identifiable, Hashable {
         sizeBytes: Int64,
         fileCount: Int,
         actionKind: JunkActionKind,
+        safeCommand: SafeCommandAction? = nil,
         isSelected: Bool
     ) {
         self.id = id
@@ -176,7 +216,12 @@ struct JunkItem: Identifiable, Hashable {
         self.sizeBytes = sizeBytes
         self.fileCount = fileCount
         self.actionKind = actionKind
-        self.isSelected = isSelected
+        self.safeCommand = safeCommand
+        self.isSelected = actionKind == .reportOnly ? false : isSelected
+    }
+
+    var isSelectable: Bool {
+        actionKind != .reportOnly
     }
 
     var url: URL { URL(fileURLWithPath: path) }
@@ -184,6 +229,67 @@ struct JunkItem: Identifiable, Hashable {
         var list = [url]
         list.append(contentsOf: extraPaths.map { URL(fileURLWithPath: $0) })
         return list
+    }
+
+    /// Formats a path for copy-paste-safe zsh/bash command previews: keeps `~/` unquoted so tilde expands,
+    /// and applies POSIX single-quoting whenever a component contains spaces, quotes, or shell metacharacters.
+    static func shellPathForPreview(_ raw: String, homePath: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
+        func quoteIfNeeded(_ s: String) -> String {
+            let safe = !s.isEmpty && s.unicodeScalars.allSatisfy { sc in
+                (sc.value >= 0x30 && sc.value <= 0x39)      // 0-9
+                    || (sc.value >= 0x41 && sc.value <= 0x5A) // A-Z
+                    || (sc.value >= 0x61 && sc.value <= 0x7A) // a-z
+                    || sc == "/" || sc == "." || sc == "_" || sc == "-"
+            }
+            if safe { return s }
+            return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+
+        if raw == homePath {
+            return "~"
+        }
+        if raw.hasPrefix(homePath + "/") {
+            let rel = String(raw.dropFirst(homePath.count + 1))
+            return "~/" + quoteIfNeeded(rel)
+        }
+        return quoteIfNeeded(raw)
+    }
+
+    func commandPreview(for mode: DeletionMode) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        func displayPath(_ raw: String) -> String {
+            raw.hasPrefix(home) ? "~" + raw.dropFirst(home.count) : raw
+        }
+
+        switch actionKind {
+        case .runSafeCommand:
+            return safeCommand?.commandString ?? "执行安全系统命令"
+        case .thinSnapshots:
+            if let cmd = safeCommand {
+                return cmd.commandString
+            }
+            let amount = max(20_000_000_000, sizeBytes)
+            return "tmutil thinlocalsnapshots / \(amount) 4"
+        case .emptyTrash:
+            return "rm -rf ~/.Trash/*"
+        case .deleteContents:
+            return mode == .permanentDelete
+                ? "rm -rf \(Self.shellPathForPreview(path, homePath: home))/*"
+                : "移至废纸篓（保留目录结构）：\(displayPath(path))/*"
+        case .deleteItem:
+            return mode == .permanentDelete
+                ? "rm -rf \(Self.shellPathForPreview(path, homePath: home))"
+                : "移至废纸篓：\(displayPath(path))"
+        case .deleteBundleOfPaths:
+            let lines = allURLs.map { u in
+                mode == .permanentDelete
+                    ? "  rm -rf \(Self.shellPathForPreview(u.path, homePath: home))"
+                    : "  移至废纸篓：\(displayPath(u.path))"
+            }
+            return lines.joined(separator: "\n")
+        case .reportOnly:
+            return "只读透视（安全保护，不执行自动删除）：\(displayPath(path))"
+        }
     }
 }
 
@@ -216,14 +322,14 @@ enum AppArtifactKind: String, CaseIterable, Identifiable {
 
     var color: Color {
         switch self {
-        case .appBundle: return .red
-        case .appSupport: return .blue
-        case .caches: return .cyan
-        case .preferences: return .purple
-        case .containers: return .teal
-        case .launchAgents: return .orange
-        case .logsAndState: return .gray
-        case .plugins: return .indigo
+        case .appBundle: return ProDark.destructiveRed
+        case .appSupport: return ProDark.reviewAmber
+        case .caches: return ProDark.safeGreen
+        case .preferences: return ProDark.manualGray
+        case .containers: return ProDark.reviewAmber
+        case .launchAgents: return ProDark.cautionOrange
+        case .logsAndState: return ProDark.manualGray
+        case .plugins: return ProDark.manualGray
         }
     }
 }
@@ -291,9 +397,9 @@ struct DiskStatus {
 
     var healthColor: Color {
         let gb = Double(rawFreeBytes) / 1_000_000_000.0
-        if gb < 12 { return Color(red: 0.92, green: 0.28, blue: 0.34) }
-        if gb < 28 { return Color(red: 0.94, green: 0.56, blue: 0.14) }
-        return Color(red: 0.0, green: 0.68, blue: 0.88)
+        if gb < 12 { return ProDark.destructiveRed }
+        if gb < 28 { return ProDark.reviewAmber }
+        return ProDark.safeGreen
     }
 
     var statusLabel: String {

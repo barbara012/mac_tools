@@ -7,6 +7,8 @@ enum SafeCleanerError: LocalizedError {
     case symlinkDirectoryRefused(String)
     case permissionDenied(String)
     case appManagementRequired(String)
+    case invalidCommand(String)
+    case commandFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +20,10 @@ enum SafeCleanerError: LocalizedError {
             return "权限不足（可能受系统保护或需管理员授权）：\(path)"
         case .appManagementRequired(let name):
             return "需授予 macOS「App 管理」权限才能卸载「\(name)」（或在访达中手动移入废纸篓）"
+        case .invalidCommand(let detail):
+            return "安全护栏已拦截非法命令参数：\(detail)"
+        case .commandFailed(let detail):
+            return "安全命令执行失败：\(detail)"
         }
     }
 }
@@ -238,17 +244,44 @@ actor SafeCleaner {
 
             do {
                 switch item.actionKind {
+                case .reportOnly:
+                    // Strict safety guardrail: report-only items are read-only transparency entries and NEVER deleted.
+                    continue
                 case .thinSnapshots:
-                    let beforeAvail = DiskMetrics.currentDiskStatus().rawFreeBytes
-                    let ok = thinLocalSnapshots()
-                    if ok {
-                        let afterAvail = DiskMetrics.currentDiskStatus().rawFreeBytes
-                        let delta = max(0, afterAvail - beforeAvail)
-                        totalReclaimed += delta > 0 ? delta : item.sizeBytes
+                    let requestedBytes: Int64
+                    if case .thinSnapshots(let bytes) = item.safeCommand {
+                        requestedBytes = max(bytes, item.sizeBytes)
+                    } else {
+                        requestedBytes = item.sizeBytes
+                    }
+                    onProgress(CleanProgress(
+                        currentItemName: item.name,
+                        subDetail: "正在执行 tmutil thinlocalsnapshots 释放 APFS 本地快照...",
+                        completed: index,
+                        total: items.count,
+                        reclaimedSoFar: totalReclaimed
+                    ))
+                    let result = await thinLocalSnapshotsNow(targetBytes: requestedBytes)
+                    if result.ok {
+                        totalReclaimed += result.freedBytes > 0 ? result.freedBytes : item.sizeBytes
                         succeeded += 1
                     } else {
                         failures.append((item.name, "tmutil 瘦身未返回成功"))
                     }
+                case .runSafeCommand:
+                    guard let command = item.safeCommand else {
+                        throw SafeCleanerError.invalidCommand("缺少白名单命令定义")
+                    }
+                    onProgress(CleanProgress(
+                        currentItemName: item.name,
+                        subDetail: "正在执行安全命令：\(command.commandString)",
+                        completed: index,
+                        total: items.count,
+                        reclaimedSoFar: totalReclaimed
+                    ))
+                    let freed = try await executeSafeCommand(command, fallbackEstimatedBytes: item.sizeBytes)
+                    totalReclaimed += freed
+                    succeeded += 1
                 case .emptyTrash:
                     let freed = try await emptyTrashDirectoryLive(
                         itemIndex: index,
@@ -1103,24 +1136,222 @@ actor SafeCleaner {
         }
     }
 
-    private func thinLocalSnapshots() -> Bool {
+    /// Validates that a SafeCommandAction contains only safe, allowlisted arguments (never invokes `/bin/sh -c`).
+    static func validateSafeCommand(_ action: SafeCommandAction) throws {
+        switch action {
+        case .ollamaRemoveModel(let model):
+            guard SystemDataProbes.isValidOllamaModelName(model) else {
+                throw SafeCleanerError.invalidCommand(model)
+            }
+        case .simctlDeleteUnavailable, .dockerBuilderPrune, .dockerImagePrune:
+            break
+        case .thinSnapshots(let bytes):
+            guard bytes >= 0 else {
+                throw SafeCleanerError.invalidCommand("快照目标字节数无效")
+            }
+        }
+    }
+
+    func executeSafeCommand(_ action: SafeCommandAction, fallbackEstimatedBytes: Int64) async throws -> Int64 {
+        try Self.validateSafeCommand(action)
+
+        switch action {
+        case .ollamaRemoveModel(let model):
+            guard let ollamaBin = SystemDataProbes.resolveExecutable([
+                "/opt/homebrew/bin/ollama",
+                "/usr/local/bin/ollama",
+                "/Applications/Ollama.app/Contents/Resources/ollama"
+            ]) else {
+                throw SafeCleanerError.commandFailed("未在本机找到 ollama 命令")
+            }
+            let beforeFree = DiskMetrics.currentDiskStatus().rawFreeBytes
+            let res = await Self.runAllowlistedProcess(
+                executable: ollamaBin,
+                arguments: ["rm", model],
+                timeoutSeconds: 30.0
+            )
+            guard res.exitCode == 0 else {
+                let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SafeCleanerError.commandFailed(err.isEmpty ? "ollama rm 退出码 \(res.exitCode)" : err)
+            }
+            let afterFree = DiskMetrics.currentDiskStatus().rawFreeBytes
+            let delta = max(0, afterFree - beforeFree)
+            return delta > 0 ? delta : fallbackEstimatedBytes
+
+        case .simctlDeleteUnavailable:
+            guard fm.isExecutableFile(atPath: "/usr/bin/xcrun") else {
+                throw SafeCleanerError.commandFailed("未找到 /usr/bin/xcrun")
+            }
+            let devicesDir = URL(fileURLWithPath: "\(homePath)/Library/Developer/CoreSimulator/Devices")
+            let beforeSize = FastDiskSizer.isRealDirectory(path: devicesDir.path)
+                ? FastDiskSizer.measure(url: devicesDir).bytes
+                : 0
+            let res = await Self.runAllowlistedProcess(
+                executable: "/usr/bin/xcrun",
+                arguments: ["simctl", "delete", "unavailable"],
+                timeoutSeconds: 60.0
+            )
+            guard res.exitCode == 0 else {
+                let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SafeCleanerError.commandFailed(err.isEmpty ? "simctl 退出码 \(res.exitCode)" : err)
+            }
+            let afterSize = FastDiskSizer.isRealDirectory(path: devicesDir.path)
+                ? FastDiskSizer.measure(url: devicesDir).bytes
+                : 0
+            let delta = max(0, beforeSize - afterSize)
+            return delta > 0 ? delta : fallbackEstimatedBytes
+
+        case .dockerBuilderPrune:
+            guard let dockerBin = SystemDataProbes.resolveExecutable([
+                "/opt/homebrew/bin/docker",
+                "/usr/local/bin/docker",
+                "/Applications/Docker.app/Contents/Resources/bin/docker"
+            ]) else {
+                throw SafeCleanerError.commandFailed("未找到 docker 命令")
+            }
+            let res = await Self.runAllowlistedProcess(
+                executable: dockerBin,
+                arguments: ["builder", "prune", "-f"],
+                timeoutSeconds: 45.0
+            )
+            guard res.exitCode == 0 else {
+                let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SafeCleanerError.commandFailed(err.isEmpty ? "docker builder prune 退出码 \(res.exitCode)" : err)
+            }
+            let parsed = Self.parseDockerReclaimedSpace(from: res.stdout)
+            return parsed > 0 ? parsed : fallbackEstimatedBytes
+
+        case .dockerImagePrune:
+            guard let dockerBin = SystemDataProbes.resolveExecutable([
+                "/opt/homebrew/bin/docker",
+                "/usr/local/bin/docker",
+                "/Applications/Docker.app/Contents/Resources/bin/docker"
+            ]) else {
+                throw SafeCleanerError.commandFailed("未找到 docker 命令")
+            }
+            let res = await Self.runAllowlistedProcess(
+                executable: dockerBin,
+                arguments: ["image", "prune", "-f"],
+                timeoutSeconds: 45.0
+            )
+            guard res.exitCode == 0 else {
+                let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SafeCleanerError.commandFailed(err.isEmpty ? "docker image prune 退出码 \(res.exitCode)" : err)
+            }
+            let parsed = Self.parseDockerReclaimedSpace(from: res.stdout)
+            return parsed > 0 ? parsed : fallbackEstimatedBytes
+
+        case .thinSnapshots(let bytes):
+            let result = await thinLocalSnapshotsNow(targetBytes: bytes)
+            guard result.ok else {
+                throw SafeCleanerError.commandFailed("tmutil thinlocalsnapshots 未返回成功")
+            }
+            return result.freedBytes > 0 ? result.freedBytes : fallbackEstimatedBytes
+        }
+    }
+
+    static func parseDockerReclaimedSpace(from stdout: String) -> Int64 {
+        for line in stdout.components(separatedBy: .newlines) {
+            if let range = line.range(of: "Total reclaimed space:", options: .caseInsensitive) {
+                let tail = String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return SystemDataProbes.parseHumanBytes(tail)
+            }
+        }
+        return 0
+    }
+
+    /// Runs `tmutil thinlocalsnapshots / <amount> 4` off-thread with dynamic purge target sizing.
+    func thinLocalSnapshotsNow(targetBytes: Int64 = 20_000_000_000) async -> (ok: Bool, freedBytes: Int64) {
+        let amount = max(20_000_000_000, targetBytes)
+        let beforeFree = DiskMetrics.currentDiskStatus().rawFreeBytes
+        let res = await Self.runAllowlistedProcess(
+            executable: "/usr/bin/tmutil",
+            arguments: ["thinlocalsnapshots", "/", String(amount), "4"],
+            timeoutSeconds: 25.0
+        )
+        guard res.exitCode == 0 else {
+            return (false, 0)
+        }
+        let afterFree = DiskMetrics.currentDiskStatus().rawFreeBytes
+        return (true, max(0, afterFree - beforeFree))
+    }
+
+    private static func runAllowlistedProcess(
+        executable: String,
+        arguments: [String],
+        timeoutSeconds: Double
+    ) async -> (exitCode: Int32, stdout: String, stderr: String) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = runAllowlistedProcessSync(
+                    executable: executable,
+                    arguments: arguments,
+                    timeoutSeconds: timeoutSeconds
+                )
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    private static func runAllowlistedProcessSync(
+        executable: String,
+        arguments: [String],
+        timeoutSeconds: Double
+    ) -> (exitCode: Int32, stdout: String, stderr: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
-        process.arguments = ["thinlocalsnapshots", "/", "20000000000", "4"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        let exitSem = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exitSem.signal() }
+
         do {
             try process.run()
         } catch {
-            return false
+            try? outPipe.fileHandleForReading.close()
+            try? outPipe.fileHandleForWriting.close()
+            try? errPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForWriting.close()
+            return (-1, "", error.localizedDescription)
         }
-        if sem.wait(timeout: .now() + 15.0) == .timedOut {
+
+        final class DataBox: @unchecked Sendable { var data = Data() }
+        let outBox = DataBox()
+        let errBox = DataBox()
+        let readGroup = DispatchGroup()
+
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        if exitSem.wait(timeout: .now() + timeoutSeconds) == .timedOut {
             process.terminate()
-            return false
+            if exitSem.wait(timeout: .now() + 0.25) == .timedOut && process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exitSem.wait(timeout: .now() + 0.25)
+            }
+            try? outPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForReading.close()
+            _ = readGroup.wait(timeout: .now() + 0.35)
+            return (-2, "", "命令执行超时（>\(Int(timeoutSeconds)) 秒）")
         }
-        return process.terminationStatus == 0
+        _ = readGroup.wait(timeout: .now() + 1.5)
+        try? outPipe.fileHandleForReading.close()
+        try? errPipe.fileHandleForReading.close()
+        let outStr = String(data: outBox.data, encoding: .utf8) ?? ""
+        let errStr = String(data: errBox.data, encoding: .utf8) ?? ""
+        return (process.terminationStatus, outStr, errStr)
     }
 
     // MARK: - History Persistence

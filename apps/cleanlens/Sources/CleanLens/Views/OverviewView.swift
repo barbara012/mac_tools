@@ -7,327 +7,411 @@ struct OverviewView: View {
     @State private var showCleanConfirm = false
     @State private var hoveredCategory: JunkCategory? = nil
 
+    // Clean 2-column grid so every Chinese category name displays in full with zero truncation!
     private let columns = [
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14),
-        GridItem(.flexible(), spacing: 14)
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
     ]
 
     private var readyToClean: Bool {
         state.hasScannedJunk && !state.isScanningJunk && !state.selectedJunkItems.isEmpty
     }
 
+    private var otherUsedDiskBytes: Int64 {
+        let accounted = state.safeJunkBytes + state.reviewJunkBytes + state.reportOnlyJunkBytes
+        return max(0, state.diskStatus.usedBytes - accounted)
+    }
+
+    private var maxCategoryBytes: Int64 {
+        let maxVal = JunkCategory.allCases.map { state.junkBytes(for: $0) }.max() ?? 0
+        return max(1, maxVal)
+    }
+
+    private var orderedCategories: [JunkCategory] {
+        JunkCategory.allCases.sorted { lhs, rhs in
+            let lBytes = state.junkBytes(for: lhs)
+            let rBytes = state.junkBytes(for: rhs)
+            if lBytes != rBytes { return lBytes > rBytes }
+            return lhs.rawValue < rhs.rawValue
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 16) {
-                    // Clean Top Header
-                    HStack {
+                    // Clean Minimal Header (zero redundant bordered pills!)
+                    HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("智能养护")
-                                .font(.system(size: 23, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
+                            Text("智能总览")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .foregroundStyle(ProDark.textPrimary)
                             Text(state.scanStatusMessage)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(ProDark.textSecondary)
                                 .lineLimit(1)
                         }
+
                         Spacer()
 
                         Button {
                             SoundCue.playTick()
-                            state.selectedTab = .wechatSpace
+                            onSelectCategory(nil)
                         } label: {
-                            Label("微信空间", systemImage: "message.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color(red: 0.30, green: 0.94, blue: 0.66))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(Color(red: 0.12, green: 0.84, blue: 0.54).opacity(0.16)))
+                            Text("全部 \(state.junkItems.count) 项")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(ProDark.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(Capsule().fill(ProDark.controlFill))
                         }
                         .buttonStyle(.plain)
-                        .fixedSize()
+                        .opacity(state.junkItems.isEmpty ? 0 : 1)
 
                         Button {
                             SoundCue.playTick()
-                            state.selectedTab = .spaceLens
+                            state.runSmartScan()
                         } label: {
-                            Label("空间气泡", systemImage: "circles.hexagongrid.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(Color.white.opacity(0.09)))
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(ProDark.textPrimary)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(ProDark.controlFill))
                         }
                         .buttonStyle(.plain)
-                        .fixedSize()
-
-                        Button {
-                            SoundCue.playTick()
-                            state.selectedTab = .uninstaller
-                        } label: {
-                            Label("卸载软件", systemImage: "square.stack.3d.up.slash")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(Color.white.opacity(0.09)))
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
+                        .disabled(state.isScanningJunk || state.isCleaning)
+                        .help("重新扫描")
                     }
 
                     if !state.hasFullDiskAccess {
                         fdaBanner
                     }
 
-                    // Iconic CleanMyMac Luminous Hero Stage
+                    // Sculpted Segmented Storage Hero Card
                     heroShowcaseCard
 
-                    // 6 Frosted Glass Category Bento Tiles
+                    // 2x4 Breathable Category Cards (zero title truncation, full semantic bars!)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("扫描发现明细")
-                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.90))
+                            Text("分类拆解（按占用排序）")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(ProDark.textSecondary)
                             Spacer()
-                            if !state.junkItems.isEmpty {
-                                Button {
-                                    onSelectCategory(nil)
-                                } label: {
-                                    Text("查看全部 \(state.junkItems.count) 项 →")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color(red: 0.98, green: 0.56, blue: 0.80))
-                                }
-                                .buttonStyle(.plain)
+                            HStack(spacing: 12) {
+                                miniLegendDot(ProDark.safeGreen, "安全")
+                                miniLegendDot(ProDark.reviewAmber, "需确认")
+                                miniLegendDot(ProDark.manualGray, "仅透视")
                             }
                         }
 
-                        LazyVGrid(columns: columns, spacing: 11) {
-                            ForEach(JunkCategory.allCases) { category in
-                                categoryGlassTile(category)
+                        LazyVGrid(columns: columns, spacing: 10) {
+                            ForEach(orderedCategories) { category in
+                                categoryCard(category)
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 26)
+                .padding(.horizontal, 24)
                 .padding(.top, 22)
-                .padding(.bottom, 12)
+                .padding(.bottom, 18)
             }
 
-            // Dedicated Non-Overlapping Bottom CleanMyMac Orb Dock!
-            floatingOrbDock
+            bottomActionDock
         }
-        .alert("确认执行一键清理？", isPresented: $showCleanConfirm) {
-            Button("取消", role: .cancel) {}
-            Button(state.deletionMode == .permanentDelete ? "彻底删除" : "移至废纸篓", role: .destructive) {
-                state.cleanSelectedJunk()
-            }
-        } message: {
-            let modeDesc = state.deletionMode == .moveToTrash
-                ? "所有清理项将安全移至「废纸篓」，需要时可在访达中还原；清空废纸篓即可立刻看到硬盘可用空间飙升。"
-                : "当前为「彻底删除」模式，文件将永久移除并立刻腾出硬盘空间。"
-            Text("即将清理已勾选的 \(state.selectedJunkItems.count) 项（约 \(ByteFmt.string(state.selectedJunkBytes))）。\n\n\(modeDesc)")
+        .sheet(isPresented: $showCleanConfirm) {
+            CleanConfirmPreviewSheet(
+                title: "确认执行一键清理",
+                items: state.selectedJunkItems,
+                mode: state.deletionMode,
+                onConfirm: {
+                    showCleanConfirm = false
+                    state.cleanSelectedJunk()
+                },
+                onCancel: {
+                    showCleanConfirm = false
+                }
+            )
         }
     }
 
-    // MARK: - Hero Luminous Prism & Live Storage Gauge
+    private func miniLegendDot(_ color: Color, _ text: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 10.5))
+                .foregroundStyle(ProDark.textTertiary)
+        }
+    }
+
+    // MARK: - Hero Segmented Donut + Tabular Legend Card
 
     private var heroShowcaseCard: some View {
-        HStack(spacing: 24) {
-            // 3D-Lit Glowing Orbital Storage Gauge (Compact so all 6 cards stay visible at 600-660px height!)
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color(red: 0.98, green: 0.30, blue: 0.62).opacity(0.36), .clear],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: 78
+        VStack(spacing: 16) {
+            HStack(alignment: .center, spacing: 28) {
+                SegmentedStorageRing(
+                    safeBytes: state.safeJunkBytes,
+                    reviewBytes: state.reviewJunkBytes,
+                    manualBytes: state.reportOnlyJunkBytes,
+                    otherUsedBytes: otherUsedDiskBytes,
+                    freeBytes: state.diskStatus.rawFreeBytes,
+                    isScanning: state.isScanningJunk,
+                    scanProgress: state.scanProgressFraction
+                )
+
+                VStack(alignment: .leading, spacing: 13) {
+                    // Borderless Tonal Quick Controls (exact calm look!)
+                    HStack(spacing: 10) {
+                        Button {
+                            SoundCue.playTick()
+                            state.selectSafeOnly()
+                        } label: {
+                            Text("勾选安全项")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(ProDark.textPrimary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(ProDark.controlFill)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.isScanningJunk || state.safeJunkBytes == 0)
+
+                        Button {
+                            SoundCue.playTick()
+                            onSelectCategory(nil)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "target")
+                                    .font(.caption)
+                                Text("已勾选 \(ByteFmt.compactGB(state.selectedJunkBytes))")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(ProDark.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+                    }
+
+                    // Crisp 5-Row Tabular Legend
+                    VStack(spacing: 7.5) {
+                        legendRow(
+                            color: ProDark.safeGreen,
+                            outlined: false,
+                            label: "安全可立即清理",
+                            sublabel: nil,
+                            value: ByteFmt.string(state.safeJunkBytes),
+                            emphasized: true
                         )
-                    )
-                    .frame(width: 150, height: 150)
-
-                Circle()
-                    .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 1, dash: [4, 6]))
-                    .frame(width: 138, height: 138)
-
-                Circle()
-                    .stroke(Color.white.opacity(0.12), lineWidth: 12)
-                    .frame(width: 120, height: 120)
-
-                Circle()
-                    .trim(from: 0, to: state.diskStatus.usedFraction)
-                    .stroke(
-                        AngularGradient(
-                            colors: [
-                                Color(red: 0.24, green: 0.90, blue: 0.88),
-                                Color(red: 0.98, green: 0.32, blue: 0.64),
-                                Color(red: 1.0, green: 0.68, blue: 0.24)
-                            ],
-                            center: .center
-                        ),
-                        style: StrokeStyle(lineWidth: 12, lineCap: .round)
-                    )
-                    .frame(width: 120, height: 120)
-                    .rotationEffect(.degrees(-90))
-                    .shadow(color: Color(red: 0.98, green: 0.32, blue: 0.64).opacity(0.45), radius: 9)
-                    .animation(.spring(response: 0.7, dampingFraction: 0.8), value: state.diskStatus.usedFraction)
-
-                VStack(spacing: 1) {
-                    Text("磁盘可用")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.65))
-                    Text(ByteFmt.compactGB(state.diskStatus.rawFreeBytes))
-                        .font(.system(size: 21, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .contentTransition(.numericText())
-                    Text("共 \(ByteFmt.compactGB(state.diskStatus.totalBytes))")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.52))
-                }
-            }
-            .frame(width: 146, height: 146)
-
-            // Right side big luminous numbers
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(state.isScanningJunk ? "正在多核探测可释放空间..." : "可释放空间总览")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(red: 0.98, green: 0.56, blue: 0.80))
-
-                    Text(ByteFmt.string(state.totalJunkBytes))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [.white, Color(red: 0.92, green: 0.88, blue: 1.0)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                        legendRow(
+                            color: ProDark.reviewAmber,
+                            outlined: false,
+                            label: "开发与谨慎项（需确认）",
+                            sublabel: nil,
+                            value: ByteFmt.string(state.reviewJunkBytes),
+                            emphasized: false
                         )
-                        .contentTransition(.numericText())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-
-                if state.isScanningJunk {
-                    ProgressView(value: state.scanProgressFraction)
-                        .tint(Color(red: 0.98, green: 0.36, blue: 0.66))
-                        .frame(maxWidth: 320)
-                }
-
-                HStack(spacing: 10) {
-                    heroStatPill(
-                        label: "安全推荐清理",
-                        value: ByteFmt.string(state.safeJunkBytes),
-                        dotColor: Color(red: 0.24, green: 0.94, blue: 0.72)
-                    )
-                    heroStatPill(
-                        label: "当前已勾选",
-                        value: ByteFmt.string(state.selectedJunkBytes),
-                        dotColor: Color(red: 0.26, green: 0.80, blue: 1.0)
-                    )
-                    if state.diskStatus.purgeableBytes > 100 * 1024 * 1024 {
-                        heroStatPill(
-                            label: "APFS 可清除",
-                            value: ByteFmt.string(state.diskStatus.purgeableBytes),
-                            dotColor: Color(red: 0.74, green: 0.56, blue: 1.0)
+                        legendRow(
+                            color: ProDark.manualGray,
+                            outlined: false,
+                            label: "只读系统透视（备份 / VM / 镜像）",
+                            sublabel: nil,
+                            value: ByteFmt.string(state.reportOnlyJunkBytes),
+                            emphasized: false
+                        )
+                        legendRow(
+                            color: ProDark.otherSlate,
+                            outlined: false,
+                            label: "其他系统与个人文件",
+                            sublabel: nil,
+                            value: ByteFmt.string(otherUsedDiskBytes),
+                            emphasized: false
+                        )
+                        legendRow(
+                            color: ProDark.textSecondary,
+                            outlined: true,
+                            label: "磁盘当前可用",
+                            sublabel: state.diskStatus.purgeableBytes > 50 * 1024 * 1024
+                                ? "含 \(ByteFmt.string(state.diskStatus.purgeableBytes)) APFS 可清除空间"
+                                : nil,
+                            value: ByteFmt.string(state.diskStatus.rawFreeBytes),
+                            emphasized: false
                         )
                     }
                 }
+                .frame(maxWidth: .infinity)
             }
 
-            Spacer(minLength: 0)
+            // Clean borderless footnote (zero inner divider line!)
+            HStack(spacing: 7) {
+                Text("共识别 \(ByteFmt.string(state.totalScannedJunkBytes))")
+                    .foregroundStyle(ProDark.textSecondary)
+                Text("·").foregroundStyle(ProDark.textTertiary)
+                Text("可清理 \(ByteFmt.string(state.cleanableJunkBytes))")
+                    .foregroundStyle(ProDark.textSecondary)
+                Text("·").foregroundStyle(ProDark.textTertiary)
+                Text("总容量 \(ByteFmt.compactGB(state.diskStatus.totalBytes))")
+                    .foregroundStyle(ProDark.textTertiary)
+
+                Spacer()
+
+                if state.totalHistoryReclaimedBytes > 0 {
+                    Text("累计已释放 \(ByteFmt.string(state.totalHistoryReclaimedBytes))")
+                        .foregroundStyle(ProDark.safeGreen.opacity(0.88))
+                }
+            }
+            .font(.caption.weight(.medium))
+            .monospacedDigit()
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-        .glassCard(cornerRadius: 20, opacity: 0.09)
-    }
+        .padding(.vertical, 18)
+        .background(
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(ProDark.cardBg)
 
-    private func heroStatPill(label: String, value: String, dotColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6, height: 6)
-                    .shadow(color: dotColor.opacity(0.8), radius: 3)
-                Text(label)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.68))
+                // Whisper-subtle ambient emerald wash behind the ring
+                RadialGradient(
+                    colors: [ProDark.safeGreen.opacity(0.10), ProDark.safeGreen.opacity(0.025), .clear],
+                    center: .topLeading,
+                    startRadius: 14,
+                    endRadius: 260
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-            Text(value)
-                .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(ProDark.hairline, lineWidth: 0.5)
+        )
     }
 
-    // MARK: - Frosted Glass Category Bento Tiles
+    private func legendRow(
+        color: Color,
+        outlined: Bool,
+        label: String,
+        sublabel: String?,
+        value: String,
+        emphasized: Bool
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Group {
+                if outlined {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .strokeBorder(color, lineWidth: 1.2)
+                } else {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(color)
+                }
+            }
+            .frame(width: 9, height: 9)
+            .offset(y: 0.5)
 
-    private func categoryGlassTile(_ category: JunkCategory) -> some View {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 12.5, weight: emphasized ? .medium : .regular))
+                    .foregroundStyle(emphasized ? ProDark.textPrimary : ProDark.textSecondary)
+                    .lineLimit(1)
+                if let sub = sublabel {
+                    Text(sub)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ProDark.textTertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Text(value)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(emphasized && state.safeJunkBytes > 0 ? ProDark.textPrimary : ProDark.textPrimary.opacity(0.86))
+        }
+    }
+
+    // MARK: - Wide Borderless-Icon Category Card (Zero Truncation!)
+
+    private func categoryCard(_ category: JunkCategory) -> some View {
         let total = state.junkBytes(for: category)
         let selected = state.selectedJunkBytes(for: category)
         let count = state.junkItems.filter { $0.category == category }.count
+        let breakdown = state.riskBreakdown(for: category)
         let isHovered = (hoveredCategory == category)
 
         return Button {
             SoundCue.playTick()
             onSelectCategory(category)
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    ZStack {
-                        Circle()
-                            .fill(category.color.opacity(0.24))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: category.icon)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(category.color)
-                    }
-                    Spacer()
-                    Text(ByteFmt.string(total))
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(total > 0 ? .white : .white.opacity(0.42))
-                }
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    // Bare crisp icon inside soft tonal tile (NO nested border box!)
+                    Image(systemName: category.icon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(total > 0 ? ProDark.textPrimary.opacity(0.88) : ProDark.textTertiary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.white.opacity(0.055))
+                        )
 
-                VStack(alignment: .leading, spacing: 3) {
                     Text(category.rawValue)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(total > 0 ? ProDark.textPrimary : ProDark.textSecondary)
                         .lineLimit(1)
-                    Text(category.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 6)
+
+                    Text(ByteFmt.string(total))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(total > 0 ? ProDark.textPrimary : ProDark.textTertiary)
                 }
 
-                Spacer(minLength: 0)
+                // Wide semantic bar with perceptual length + exact Safe/Review/Manual split
+                SemanticSplitBar(
+                    safeBytes: breakdown.safe,
+                    reviewBytes: breakdown.review,
+                    manualBytes: breakdown.manual,
+                    referenceBytes: maxCategoryBytes,
+                    height: 5.5
+                )
 
                 HStack {
                     Text("\(count) 项")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.50))
+                        .foregroundStyle(ProDark.textTertiary)
                     Spacer()
                     if selected > 0 {
                         Text("已选 \(ByteFmt.compactGB(selected))")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(category.color)
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(ProDark.safeGreen)
+                    } else if state.hasReportOnlyItems(in: category) {
+                        Text("含只读透视")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(ProDark.manualGray)
+                    } else if total > 0 {
+                        Text("进入查看")
+                            .font(.caption2)
+                            .foregroundStyle(ProDark.textTertiary)
                     }
                 }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-            .glassCard(cornerRadius: 15, highlight: isHovered ? category.color : nil, opacity: isHovered ? 0.12 : 0.065)
-            .scaleEffect(isHovered ? 1.02 : 1.0)
-            .shadow(color: isHovered ? category.color.opacity(0.25) : .clear, radius: 14, y: 6)
-            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: isHovered)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isHovered ? ProDark.cardElevated : ProDark.cardBg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(isHovered ? ProDark.hairlineStrong : ProDark.hairline, lineWidth: 0.5)
+            )
+            .animation(.easeOut(duration: 0.14), value: isHovered)
         }
         .buttonStyle(.plain)
         .onHover { inside in
@@ -335,111 +419,135 @@ struct OverviewView: View {
         }
     }
 
-    // MARK: - Dedicated Bottom Circular Orb Dock (Zero Overlap!)
+    // MARK: - Restrained Bottom Action Dock
 
-    private var floatingOrbDock: some View {
-        HStack {
-            if state.hasScannedJunk && !state.isScanningJunk {
+    private var bottomActionDock: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(state.selectedJunkItems.isEmpty ? ProDark.otherSlate : ProDark.safeGreen)
+                    .frame(width: 6.5, height: 6.5)
+                if state.isScanningJunk {
+                    Text("正在扫描中（\(Int(state.scanProgressFraction * 100))%）...")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(ProDark.textSecondary)
+                } else {
+                    Text("已勾选 \(state.selectedJunkItems.count) 项 · 预计释放 \(ByteFmt.string(state.selectedJunkBytes))")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(ProDark.textSecondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Spacer()
+
+            // Borderless Segmented Mode Switch
+            HStack(spacing: 2) {
+                ForEach(DeletionMode.allCases) { mode in
+                    let active = (state.deletionMode == mode)
+                    Button {
+                        SoundCue.playTick()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            state.deletionMode = mode
+                        }
+                    } label: {
+                        Text(mode.shortLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(active ? (mode == .permanentDelete ? ProDark.destructiveRed : ProDark.textPrimary) : ProDark.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule().fill(active ? ProDark.controlActive : Color.clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2.5)
+            .background(Capsule().fill(ProDark.controlFill))
+
+            if readyToClean {
+                Button {
+                    SoundCue.playTick()
+                    showCleanConfirm = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: state.deletionMode.icon)
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(state.deletionMode == .permanentDelete ? "彻底清理" : "立即清理")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(
+                        Capsule().fill(
+                            state.deletionMode == .permanentDelete ? ProDark.destructiveRed : ProDark.safeGreenFill
+                        )
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(state.isCleaning)
+            } else {
                 Button {
                     SoundCue.playTick()
                     state.runSmartScan()
                 } label: {
-                    Label("重新扫描", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.white.opacity(0.09)))
+                    HStack(spacing: 6) {
+                        if state.isScanningJunk {
+                            ProgressView().controlSize(.mini).tint(.white)
+                        } else {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        Text(state.isScanningJunk ? "扫描中..." : "开始扫描")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(ProDark.safeGreenFill))
+                    .opacity(state.isScanningJunk ? 0.65 : 1.0)
                 }
                 .buttonStyle(.plain)
-            } else {
-                Spacer().frame(width: 96)
-            }
-
-            Spacer()
-
-            if state.isScanningJunk {
-                CleanOrbButton(
-                    title: "扫描中",
-                    subtitle: "\(Int(state.scanProgressFraction * 100))%",
-                    colors: [Color(red: 0.98, green: 0.32, blue: 0.62), Color(red: 0.56, green: 0.28, blue: 0.98)],
-                    isSpinning: true,
-                    isDisabled: true,
-                    action: {}
-                )
-            } else if readyToClean {
-                CleanOrbButton(
-                    title: "清理",
-                    subtitle: ByteFmt.compactGB(state.selectedJunkBytes),
-                    colors: state.deletionMode == .permanentDelete
-                        ? [Color(red: 1.0, green: 0.36, blue: 0.42), Color(red: 0.88, green: 0.16, blue: 0.32)]
-                        : [Color(red: 0.12, green: 0.86, blue: 0.66), Color(red: 0.04, green: 0.62, blue: 0.88)],
-                    isSpinning: false,
-                    isDisabled: state.isCleaning,
-                    action: { showCleanConfirm = true }
-                )
-            } else {
-                CleanOrbButton(
-                    title: "扫描",
-                    subtitle: "智能分析",
-                    colors: [Color(red: 0.98, green: 0.32, blue: 0.62), Color(red: 0.56, green: 0.28, blue: 0.98)],
-                    isSpinning: false,
-                    isDisabled: state.isCleaning,
-                    action: { state.runSmartScan() }
-                )
-            }
-
-            Spacer()
-
-            if state.hasScannedJunk {
-                Button {
-                    SoundCue.playTick()
-                    onSelectCategory(nil)
-                } label: {
-                    Label("查看明细", systemImage: "list.bullet.rectangle")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.white.opacity(0.09)))
-                }
-                .buttonStyle(.plain)
-            } else {
-                Spacer().frame(width: 96)
+                .disabled(state.isScanningJunk || state.isCleaning)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.16))
+        .padding(.horizontal, 22)
+        .padding(.vertical, 10)
+        .background(ProDark.dockBg)
+        .overlay(alignment: .top) {
+            Rectangle().fill(ProDark.hairline).frame(height: 0.5)
+        }
     }
 
     private var fdaBanner: some View {
         HStack(spacing: 12) {
             Image(systemName: "lock.shield.fill")
                 .font(.title3)
-                .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.26))
+                .foregroundStyle(ProDark.reviewAmber)
             VStack(alignment: .leading, spacing: 2) {
                 Text("授予「完全磁盘访问权限」以解锁废纸篓与容器深度扫描")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Text("在系统设置中勾选 CleanLens 后点「重新扫描」即可查看完整磁盘占用。")
+                    .foregroundStyle(ProDark.textPrimary)
+                Text("在系统设置中勾选 CleanLens 后点击重新扫描，即可查看完整系统数据。")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(ProDark.textSecondary)
             }
             Spacer()
             Button {
                 state.openFullDiskAccessSettings()
             } label: {
                 Text("前往授权")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.orange))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black.opacity(0.9))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(ProDark.reviewAmber))
             }
             .buttonStyle(.plain)
         }
         .padding(14)
-        .glassCard(cornerRadius: 14, highlight: .orange, opacity: 0.14)
+        .glassCard(cornerRadius: 12, highlight: ProDark.reviewAmber, opacity: 0.08)
     }
 }

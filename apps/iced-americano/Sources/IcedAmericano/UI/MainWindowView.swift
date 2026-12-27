@@ -190,6 +190,8 @@ struct MainWindowView: View {
             HStack(spacing: 8) {
                 Spacer()
 
+                IcedAmericanoTopUpdatePill(updater: state.updater)
+
                 Button {
                     state.copyTerminalProxyCommand()
                 } label: {
@@ -284,17 +286,13 @@ struct MainWindowView: View {
                             DockActivityCountBadge(state: state, isSelected: isSelected)
                         }
                     }
-                    .foregroundStyle(isSelected ? BrandColors.accentBlue : .primary.opacity(0.84))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9.5)
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(
-                                    scheme == .dark
-                                        ? LinearGradient(colors: [Color.black.opacity(0.56), Color.black.opacity(0.36)], startPoint: .top, endPoint: .bottom)
-                                        : LinearGradient(colors: [Color.black.opacity(0.09), Color.black.opacity(0.055)], startPoint: .top, endPoint: .bottom)
-                                )
+                                .fill(BrandColors.controlActive(scheme))
                                 .matchedGeometryEffect(id: "dock_lens", in: dockNamespace)
                         }
                     }
@@ -306,11 +304,37 @@ struct MainWindowView: View {
         .padding(5)
         .nativeLiquidGlass(in: Capsule())
         .shadow(
-            color: Color.black.opacity(scheme == .dark ? 0.42 : 0.14),
-            radius: 22,
+            color: Color.black.opacity(scheme == .dark ? 0.34 : 0.10),
+            radius: 16,
             x: 0,
-            y: 10
+            y: 6
         )
+    }
+}
+
+private struct IcedAmericanoTopUpdatePill: View {
+    @ObservedObject var updater: MacToolsUpdater
+
+    var body: some View {
+        if let rel = updater.status.availableRelease {
+            Button {
+                updater.presentUpdateWindow()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(BrandColors.accentGreen)
+                        .frame(width: 6, height: 6)
+                    Text("更新 v\(rel.version)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(BrandColors.accentGreen)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(BrandColors.accentGreen.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
+            .help("发现新版本 \(rel.displayVersion)，点击应用内一键更新")
+        }
     }
 }
 

@@ -4,6 +4,15 @@ struct HistorySafetyView: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
+        HistorySafetyContent(updater: state.updater)
+    }
+}
+
+private struct HistorySafetyContent: View {
+    @EnvironmentObject private var state: AppState
+    @ObservedObject var updater: AppUpdater
+
+    var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
                 Text("记录与安全")
@@ -15,21 +24,78 @@ struct HistorySafetyView: View {
                         title: "累计已释放空间",
                         value: ByteFmt.string(state.totalHistoryReclaimedBytes),
                         icon: "sparkles",
-                        color: Color(red: 0.24, green: 0.94, blue: 0.72)
+                        color: ProDark.safeGreen
                     )
                     kpiCard(
                         title: "历史清理次数",
                         value: "\(state.history.count) 次",
                         icon: "clock.arrow.circlepath",
-                        color: Color(red: 0.26, green: 0.76, blue: 1.0)
+                        color: ProDark.manualGray
                     )
                     kpiCard(
                         title: "完全磁盘访问权限",
                         value: state.hasFullDiskAccess ? "已授予" : "未授予",
                         icon: state.hasFullDiskAccess ? "checkmark.shield.fill" : "exclamationmark.shield.fill",
-                        color: state.hasFullDiskAccess ? Color(red: 0.24, green: 0.94, blue: 0.72) : .orange
+                        color: state.hasFullDiskAccess ? ProDark.safeGreen : ProDark.reviewAmber
                     )
                 }
+
+                // Version & In-App Update Card
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("CleanLens \(updater.currentDisplayVersion)")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundStyle(ProDark.textPrimary)
+                                .monospacedDigit()
+                            if let release = updater.status.availableRelease {
+                                Text("可更新至 \(release.displayVersion)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(ProDark.safeGreen)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(ProDark.safeGreen.opacity(0.14)))
+                            }
+                        }
+                        Text(updateStatusSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(ProDark.textSecondary)
+                    }
+
+                    Spacer()
+
+                    if updater.status.availableRelease != nil {
+                        Button {
+                            SoundCue.playTick()
+                            updater.showUpdateSheet = true
+                        } label: {
+                            Label("一键下载更新", systemImage: "arrow.down.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6.5)
+                                .background(Capsule().fill(ProDark.safeGreenFill))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            SoundCue.playTick()
+                            updater.checkForUpdates(manual: true)
+                            updater.showUpdateSheet = true
+                        } label: {
+                            Label(updater.status == .checking ? "检查中..." : "检查更新", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(ProDark.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6.5)
+                                .background(Capsule().fill(ProDark.controlFill))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(updater.status.isBusy)
+                    }
+                }
+                .padding(16)
+                .glassCard(cornerRadius: 14, opacity: 0.08)
 
                 // Safety Guardrails Card
                 VStack(alignment: .leading, spacing: 14) {
@@ -70,16 +136,16 @@ struct HistorySafetyView: View {
                                 } label: {
                                     Text(mode.rawValue)
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.white.opacity(active ? 1.0 : 0.65))
+                                        .foregroundStyle(active ? (mode == .permanentDelete ? ProDark.destructiveRed : ProDark.textPrimary) : ProDark.textSecondary)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 6)
-                                        .background(Capsule().fill(active ? (mode == .permanentDelete ? Color.red.opacity(0.85) : Color.white.opacity(0.22)) : Color.clear))
+                                        .background(Capsule().fill(active ? ProDark.controlActive : Color.clear))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(3)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                        .padding(2.5)
+                        .background(Capsule().fill(ProDark.controlFill))
                     }
                 }
                 .padding(20)
@@ -104,28 +170,28 @@ struct HistorySafetyView: View {
                                 HStack(spacing: 12) {
                                     ZStack {
                                         Circle()
-                                            .fill((record.mode == .moveToTrash ? Color.mint : Color.pink).opacity(0.20))
+                                            .fill((record.mode == .moveToTrash ? ProDark.safeGreen : ProDark.destructiveRed).opacity(0.14))
                                             .frame(width: 34, height: 34)
                                         Image(systemName: record.mode.icon)
                                             .font(.subheadline.weight(.bold))
-                                            .foregroundStyle(record.mode == .moveToTrash ? Color(red: 0.24, green: 0.94, blue: 0.72) : Color(red: 1.0, green: 0.42, blue: 0.52))
+                                            .foregroundStyle(record.mode == .moveToTrash ? ProDark.safeGreen : ProDark.destructiveRed)
                                     }
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(record.summary)
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(ProDark.textPrimary)
                                         Text("\(ByteFmt.relativeDate(record.date)) · \(record.mode.shortLabel)" + (record.failedCount > 0 ? " · \(record.failedCount) 项跳过" : ""))
                                             .font(.caption)
-                                            .foregroundStyle(.white.opacity(0.56))
+                                            .foregroundStyle(ProDark.textSecondary)
                                     }
 
                                     Spacer()
 
                                     Text("+\(ByteFmt.string(record.reclaimedBytes))")
-                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .font(.system(size: 14, weight: .bold, design: .rounded))
                                         .monospacedDigit()
-                                        .foregroundStyle(Color(red: 0.30, green: 0.96, blue: 0.76))
+                                        .foregroundStyle(ProDark.safeGreen)
                                 }
                                 .padding(13)
                                 .glassCard(cornerRadius: 13, opacity: 0.07)
@@ -164,5 +230,26 @@ struct HistorySafetyView: View {
         .padding(16)
         .frame(maxWidth: .infinity)
         .glassCard(cornerRadius: 16, opacity: 0.08)
+    }
+
+    private var updateStatusSubtitle: String {
+        switch updater.status {
+        case .idle:
+            return "每 24 小时自动检查 GitHub Releases 最新版本，支持应用内 SHA-256 校验与一键替换重启"
+        case .checking:
+            return "正在检查最新版本..."
+        case .upToDate(let date):
+            return "当前已是最新版本（检查于 \(ByteFmt.relativeDate(date))）"
+        case .available(let r, _, _):
+            return "新版本 \(r.displayVersion) 已发布（\(ByteFmt.string(r.sizeBytes))），支持应用内一键更新"
+        case .downloading(_, let p, _, _):
+            return "正在下载更新（\(Int(p * 100))%）..."
+        case .verifying:
+            return "正在校验安装包 SHA-256..."
+        case .installing(_, let detail):
+            return detail
+        case .failed(let msg, _, _):
+            return msg
+        }
     }
 }

@@ -5,7 +5,7 @@
 | ID | 应用 | 目录 | 最低系统 | 核心功能 |
 | :--- | :--- | :--- | :---: | :--- |
 | `lunacal` | **LunaCal** | [`apps/lunacal`](apps/lunacal) | macOS 14.0+ | 超轻量（<1 MB）原生菜单栏农历、2025–2027 法定休/班标记、全异步月缓存 EventKit 日程与提醒 |
-| `cleanlens` | **CleanLens** | [`apps/cleanlens`](apps/cleanlens) | macOS 14.0+ | 原生 macOS 空间分析、微信空间清理、应用深度卸载与残留精准扫描 |
+| `cleanlens` | **CleanLens** | [`apps/cleanlens`](apps/cleanlens) | macOS 14.0+ | 原生 macOS 系统数据透视、AI 模型/容器与微信空间清理、应用深度卸载、命令透明预览与 APFS 快照回收 |
 | `iced-americano` | **冰美式 (IcedAmericano)** | [`apps/iced-americano`](apps/iced-americano) | macOS 15.0+ | 原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端 |
 | `snaptrans` | **SnapTrans** | [`apps/snaptrans`](apps/snaptrans) | macOS 14.0+ | 超轻量原生截图与划词复制翻译：Apple Vision 神经引擎 OCR、任意 OpenAI/Claude/Gemini/Ollama 流式、多模态识图直译与 CLI 插件 |
 | `chatdeck` | **ChatDeck** | [`apps/chatdeck`](apps/chatdeck) | macOS 14.0+ | 原生 macOS 聊天窗口聚合工作台：将 Telegram、QQ、微信、企业微信及任意应用整合进统一窗口，支持未读红点聚合与快捷键切换 |

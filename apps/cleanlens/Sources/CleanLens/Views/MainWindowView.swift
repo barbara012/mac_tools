@@ -7,12 +7,32 @@ struct MainWindowView: View {
     @State private var hoveredTab: NavigationTab? = nil
 
     var body: some View {
+        MainWindowContent(
+            updater: state.updater,
+            deepCleanCategoryFilter: $deepCleanCategoryFilter,
+            hoveredTab: $hoveredTab
+        )
+    }
+}
+
+private struct MainWindowContent: View {
+    @EnvironmentObject private var state: AppState
+    @ObservedObject var updater: AppUpdater
+    @Binding var deepCleanCategoryFilter: JunkCategory?
+    @Binding var hoveredTab: NavigationTab?
+
+    var body: some View {
         ZStack {
             HStack(spacing: 0) {
                 sidebar
-                    .frame(width: 210)
+                    .frame(width: 214)
                     .frame(maxHeight: .infinity)
-                    .background(Color.black.opacity(0.22))
+                    .background(ProDark.sidebarBg)
+                    .overlay(alignment: .trailing) {
+                        Rectangle()
+                            .fill(ProDark.hairline)
+                            .frame(width: 0.5)
+                    }
 
                 ZStack(alignment: .top) {
                     detailContent
@@ -26,20 +46,20 @@ struct MainWindowView: View {
                             .zIndex(20)
                     }
                 }
-                .animation(.spring(response: 0.35, dampingFraction: 0.82), value: state.bannerMessage)
+                .animation(.spring(response: 0.32, dampingFraction: 0.84), value: state.bannerMessage)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AtmosphericCanvas(tab: state.selectedTab))
 
             if state.isCleaning, let prog = state.cleanProgress {
                 cleaningOverlay(prog)
-                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     .zIndex(30)
             }
 
             if let cel = state.celebrationResult {
                 CelebrationOverlay(reclaimedText: cel.reclaimed, subtitle: cel.subtitle) {
-                    withAnimation(.easeOut(duration: 0.22)) {
+                    withAnimation(.easeOut(duration: 0.2)) {
                         state.celebrationResult = nil
                     }
                 }
@@ -47,9 +67,12 @@ struct MainWindowView: View {
                 .zIndex(40)
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: state.isCleaning)
+        .animation(.spring(response: 0.25, dampingFraction: 0.86), value: state.isCleaning)
         .preferredColorScheme(.dark)
         .ignoresSafeArea(.container, edges: .top)
+        .sheet(isPresented: $updater.showUpdateSheet) {
+            UpdateSheetView(updater: updater)
+        }
         .onAppear {
             state.refreshDiskStatus()
             if !state.hasScannedJunk && !state.isScanningJunk {
@@ -58,49 +81,44 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: - CleanMyMac Translucent Glass Sidebar
+    // MARK: - Borderless Tonal Sidebar
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            Spacer().frame(height: 34)
+            Spacer().frame(height: 36)
 
-            // Brand Header with glowing emblem
+            // Minimal brand header (zero borders!)
             HStack(spacing: 10) {
                 ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.08, green: 0.88, blue: 0.90), Color(red: 0.32, green: 0.44, blue: 1.0)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 32, height: 32)
-                        .shadow(color: Color.cyan.opacity(0.45), radius: 8, y: 2)
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .frame(width: 28, height: 28)
+                    VStack(spacing: 2.5) {
+                        Capsule().fill(ProDark.safeGreen).frame(width: 13, height: 2.2)
+                        Capsule().fill(ProDark.reviewAmber).frame(width: 13, height: 2.2)
+                        Capsule().fill(ProDark.manualGray).frame(width: 13, height: 2.2)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("CleanLens")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("Mac 智能养护与清理")
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(ProDark.textPrimary)
+                    Text("Mac 空间与系统数据")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.58))
+                        .foregroundStyle(ProDark.textTertiary)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
 
-            // Clean Borderless Disk + RAM Status
+            // Borderless tonal Disk + RAM summary
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Text(state.diskStatus.volumeName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.82))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(ProDark.textSecondary)
                         .lineLimit(1)
                     Spacer()
                     Text(ByteFmt.compactGB(state.diskStatus.rawFreeBytes))
@@ -111,38 +129,37 @@ struct MainWindowView: View {
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule().fill(ProDark.trackMuted)
                         Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [state.diskStatus.healthColor, Color(red: 0.98, green: 0.34, blue: 0.62)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(8, geo.size.width * state.diskStatus.usedFraction))
+                            .fill(state.diskStatus.healthColor)
+                            .frame(width: max(6, geo.size.width * state.diskStatus.usedFraction))
                     }
                 }
-                .frame(height: 5)
+                .frame(height: 4)
 
                 HStack {
                     Text("内存 \(Int(state.memoryStatus.usedFraction * 100))%")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.50))
+                        .foregroundStyle(ProDark.textTertiary)
                     Spacer()
                     Text(state.diskStatus.statusLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(state.diskStatus.healthColor.opacity(0.9))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(state.diskStatus.healthColor.opacity(0.88))
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.035))
+            )
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
 
-            // Navigation Orbs (flexible height so footer ALWAYS stays fully visible at any window height!)
+            // Borderless Navigation Rows
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 4) {
+                VStack(spacing: 2) {
                     ForEach(NavigationTab.allCases) { tab in
                         sidebarRow(tab)
                     }
@@ -151,26 +168,53 @@ struct MainWindowView: View {
             }
             .frame(maxHeight: .infinity)
 
-            // Footer: Sound Toggle + Deletion Mode (Always pinned cleanly inside bottom edge!)
+            if let available = updater.status.availableRelease {
+                Button {
+                    SoundCue.playTick()
+                    updater.showUpdateSheet = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(ProDark.safeGreen)
+                            .frame(width: 6.5, height: 6.5)
+                        Text("发现新版本 v\(available.version)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(ProDark.safeGreen)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(ProDark.safeGreen)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ProDark.safeGreen.opacity(0.11)))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            }
+
+            // Clean Footer (borderless tonal controls)
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
                         state.deletionMode = (state.deletionMode == .moveToTrash) ? .permanentDelete : .moveToTrash
                     }
                     SoundCue.playTick()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: state.deletionMode.icon)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(state.deletionMode == .moveToTrash ? Color(red: 0.25, green: 0.92, blue: 0.68) : Color(red: 1.0, green: 0.42, blue: 0.48))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(state.deletionMode == .moveToTrash ? ProDark.safeGreen : ProDark.destructiveRed)
                         Text(state.deletionMode.shortLabel)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.82))
+                            .foregroundStyle(ProDark.textPrimary)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                    .padding(.vertical, 5.5)
+                    .background(Capsule().fill(ProDark.controlFill))
                 }
                 .buttonStyle(.plain)
                 .help("点击切换「移至废纸篓」或「彻底删除」")
@@ -182,74 +226,58 @@ struct MainWindowView: View {
                     if state.soundEnabled { SoundCue.playTick() }
                 } label: {
                     Image(systemName: state.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(state.soundEnabled ? 0.78 : 0.36))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(state.soundEnabled ? ProDark.textSecondary : ProDark.textTertiary)
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
-                .help(state.soundEnabled ? "已开启交互提示音（点击静音）" : "已静音（点击开启）")
+                .help(state.soundEnabled ? "已开启提示音（点击静音）" : "已静音（点击开启）")
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
         }
     }
 
     private func sidebarRow(_ tab: NavigationTab) -> some View {
         let isSelected = (state.selectedTab == tab)
         let isHovered = (hoveredTab == tab)
-        let atm = TabAtmosphere.forTab(tab)
 
         return Button {
             SoundCue.playTick()
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            withAnimation(.easeInOut(duration: 0.14)) {
                 state.selectedTab = tab
             }
         } label: {
-            HStack(spacing: 11) {
-                // Iconic CleanMyMac glowing glossy icon sphere
-                ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: isSelected ? atm.orbColors : [tab.accent.opacity(0.32), tab.accent.opacity(0.16)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 28, height: 28)
-                        .shadow(color: isSelected ? (atm.orbColors.first ?? tab.accent).opacity(0.55) : .clear, radius: 6, y: 2)
-                    Image(systemName: tab.icon)
-                        .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(isSelected ? .white : .white.opacity(0.85))
-                }
+            HStack(spacing: 10) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? ProDark.textPrimary : ProDark.textSecondary)
+                    .frame(width: 20, alignment: .center)
 
                 Text(tab.rawValue)
-                    .font(.system(size: 13.5, weight: isSelected ? .bold : .medium, design: .rounded))
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.76))
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? ProDark.textPrimary : ProDark.textSecondary)
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if let badge = sidebarBadge(for: tab) {
                     Text(badge)
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(
-                            Capsule().fill(isSelected ? Color.white.opacity(0.22) : Color.white.opacity(0.09))
-                        )
-                        .foregroundStyle(.white.opacity(isSelected ? 1.0 : 0.72))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(isSelected ? ProDark.textPrimary : ProDark.textTertiary)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(
                         isSelected
-                            ? Color.white.opacity(0.13)
-                            : (isHovered ? Color.white.opacity(0.06) : Color.clear)
+                            ? Color.white.opacity(0.10)
+                            : (isHovered ? Color.white.opacity(0.045) : Color.clear)
                     )
             )
             .contentShape(Rectangle())
@@ -302,12 +330,13 @@ struct MainWindowView: View {
     // MARK: - Overlays
 
     private func toastBanner(_ text: String, warning: Bool) -> some View {
-        HStack(spacing: 10) {
+        let accent = warning ? ProDark.reviewAmber : ProDark.safeGreen
+        return HStack(spacing: 10) {
             Image(systemName: warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(warning ? .orange : Color(red: 0.25, green: 0.94, blue: 0.72))
+                .foregroundStyle(accent)
             Text(text)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(ProDark.textPrimary)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
@@ -316,11 +345,11 @@ struct MainWindowView: View {
                     handler()
                 } label: {
                     Text(actionTitle)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.black.opacity(0.9))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(warning ? Color.orange : Color.mint))
+                        .background(Capsule().fill(accent))
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -332,46 +361,46 @@ struct MainWindowView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(ProDark.textSecondary)
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(red: 0.12, green: 0.14, blue: 0.22).opacity(0.95))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ProDark.cardElevated)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder((warning ? Color.orange : Color.mint).opacity(0.42), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(accent.opacity(0.32), lineWidth: 0.5)
         )
-        .shadow(color: .black.opacity(0.32), radius: 18, y: 6)
-        .frame(maxWidth: 620)
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
+        .frame(maxWidth: 640)
     }
 
     private func cleaningOverlay(_ progress: CleanProgress) -> some View {
         ZStack {
-            Color.black.opacity(0.48)
+            Color.black.opacity(0.58)
                 .ignoresSafeArea()
             VStack(spacing: 13) {
                 ProgressView()
                     .controlSize(.large)
-                    .tint(.mint)
+                    .tint(ProDark.safeGreen)
 
-                Text("正在为你清理释放空间...")
+                Text("正在执行安全清理...")
                     .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ProDark.textPrimary)
 
                 Text(progress.currentItemName)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(ProDark.textPrimary)
                     .lineLimit(1)
 
                 if !progress.subDetail.isEmpty {
                     Text(progress.subDetail)
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
+                        .foregroundStyle(ProDark.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: 320)
@@ -381,21 +410,21 @@ struct MainWindowView: View {
                     value: Double(progress.completed),
                     total: Double(max(1, progress.total))
                 )
-                .tint(Color(red: 0.24, green: 0.92, blue: 0.74))
+                .tint(ProDark.safeGreen)
                 .frame(width: 300)
 
                 HStack {
                     Text("\(progress.completed) / \(progress.total) 项")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
+                        .foregroundStyle(ProDark.textSecondary)
                     Spacer()
-                    Text("磁盘可用 \(ByteFmt.compactGB(progress.liveDiskFreeBytes))")
+                    Text("可用 \(ByteFmt.compactGB(progress.liveDiskFreeBytes))")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(red: 0.34, green: 0.84, blue: 1.0))
+                        .foregroundStyle(ProDark.textPrimary)
                     Spacer()
                     Text("\(state.deletionMode == .moveToTrash ? "已移废纸篓" : "已释放") \(ByteFmt.string(progress.reclaimedSoFar))")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(Color(red: 0.30, green: 0.96, blue: 0.76))
+                        .foregroundStyle(ProDark.safeGreen)
                 }
                 .monospacedDigit()
                 .frame(width: 300)
@@ -405,25 +434,24 @@ struct MainWindowView: View {
                 } label: {
                     Text("取消剩余任务")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.80))
+                        .foregroundStyle(ProDark.textSecondary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+                        .background(Capsule().fill(ProDark.controlFill))
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
             }
             .padding(26)
             .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(red: 0.12, green: 0.14, blue: 0.24).opacity(0.94))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(ProDark.cardBg)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(ProDark.hairlineStrong, lineWidth: 0.5)
             )
-            .shadow(color: .black.opacity(0.42), radius: 28, y: 12)
+            .shadow(color: .black.opacity(0.55), radius: 28, y: 12)
         }
     }
 }

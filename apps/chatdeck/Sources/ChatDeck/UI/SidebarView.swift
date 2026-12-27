@@ -63,27 +63,11 @@ struct SidebarView: View {
                         orchestrator.realignActiveApp()
                     }
 
-                    ZStack(alignment: .topTrailing) {
-                        SidebarUtilityButton(
-                            systemName: "gearshape",
-                            helpText: "偏好设置",
-                            emphasized: false
-                        ) {
-                            onOpenSettings()
-                        }
-                        if !orchestrator.hasAccessibilityPermission {
-                            Circle()
-                                .fill(Color.orange)
-                                .frame(width: 7, height: 7)
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        colorScheme == .dark ? Color.black.opacity(0.6) : Color.white,
-                                        lineWidth: 1
-                                    )
-                                )
-                                .offset(x: -5, y: 5)
-                        }
-                    }
+                    ChatDeckSidebarGearButton(
+                        updater: ChatDeckAppDelegate.updater,
+                        hasAccessibility: orchestrator.hasAccessibilityPermission,
+                        onOpenSettings: onOpenSettings
+                    )
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 14)
@@ -550,5 +534,45 @@ private struct SidebarAppDropDelegate: DropDelegate {
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         DropProposal(operation: .move)
+    }
+}
+
+private struct ChatDeckSidebarGearButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var updater: MacToolsUpdater
+    let hasAccessibility: Bool
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        let hasUpdate = updater.status.availableRelease != nil
+        let dotColor: Color? = !hasAccessibility ? .orange : (hasUpdate ? Color(red: 0.188, green: 0.820, blue: 0.345) : nil)
+        let tip: String = {
+            if let rel = updater.status.availableRelease {
+                return "偏好设置（发现新版本 \(rel.displayVersion)）"
+            }
+            return "偏好设置"
+        }()
+
+        ZStack(alignment: .topTrailing) {
+            SidebarUtilityButton(
+                systemName: "gearshape",
+                helpText: tip,
+                emphasized: false
+            ) {
+                onOpenSettings()
+            }
+            if let dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                    .overlay(
+                        Circle().strokeBorder(
+                            colorScheme == .dark ? Color.black.opacity(0.6) : Color.white,
+                            lineWidth: 1
+                        )
+                    )
+                    .offset(x: -5, y: 5)
+            }
+        }
     }
 }

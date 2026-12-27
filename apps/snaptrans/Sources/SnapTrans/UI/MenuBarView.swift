@@ -208,6 +208,11 @@ struct MenuBarView: View {
                 .buttonStyle(.plain)
                 .onHover { hoveredFooter = $0 ? "settings" : (hoveredFooter == "settings" ? nil : hoveredFooter) }
 
+                SnapTransUpdatePill(updater: state.updater) {
+                    onClosePopover()
+                    state.updater.presentUpdateWindow()
+                }
+
                 Button {
                     onQuit()
                 } label: {
@@ -286,6 +291,34 @@ struct MenuBarView: View {
             } else if hoveredAction == id {
                 hoveredAction = nil
             }
+        }
+    }
+}
+
+private struct SnapTransUpdatePill: View {
+    @ObservedObject var updater: MacToolsUpdater
+    let onTap: () -> Void
+
+    var body: some View {
+        if let release = updater.status.availableRelease {
+            Button(action: onTap) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Color(red: 0.188, green: 0.820, blue: 0.345))
+                        .frame(width: 5.5, height: 5.5)
+                    Text("v\(release.version)")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color(red: 0.188, green: 0.820, blue: 0.345))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(red: 0.188, green: 0.820, blue: 0.345).opacity(0.14))
+                )
+            }
+            .buttonStyle(.plain)
+            .help("发现新版本 \(release.displayVersion)，点击一键下载替换")
         }
     }
 }

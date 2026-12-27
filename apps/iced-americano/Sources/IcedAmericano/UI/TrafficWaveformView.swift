@@ -59,8 +59,9 @@ final class WaveformCALayerView: NSView {
     private let orbHaloLayer = CALayer()
     private let orbCoreLayer = CALayer()
 
-    private static let downRGB = (r: CGFloat(0.28), g: CGFloat(0.88), b: CGFloat(1.0))
-    private static let upRGB = (r: CGFloat(0.34), g: CGFloat(0.96), b: CGFloat(0.66))
+    // Disciplined Pro Dark dual-semantic channels: Download = Apple Green, Upload = Warm Amber
+    private static let downRGB = (r: CGFloat(0.188), g: CGFloat(0.820), b: CGFloat(0.345))
+    private static let upRGB = (r: CGFloat(0.996), g: CGFloat(0.608), b: CGFloat(0.165))
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -206,19 +207,19 @@ final class WaveformCALayerView: NSView {
         fillGradient.mask = fillMask
         root.addSublayer(fillGradient)
 
-        // Soft optical specular glow beneath main wave line
+        // Soft subtle optical halo beneath main wave line
         glowLayer.fillColor = nil
-        glowLayer.strokeColor = CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.26)
-        glowLayer.lineWidth = strokeWidth * 3.2
+        glowLayer.strokeColor = CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.14)
+        glowLayer.lineWidth = strokeWidth * 2.4
         glowLayer.lineCap = .round
         glowLayer.lineJoin = .round
         root.addSublayer(glowLayer)
 
-        // Horizontal specular stroke gradient (left -> bright right horizon)
+        // Horizontal stroke gradient (calm emerald / amber taper)
         strokeGradient.colors = [
-            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.30),
-            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.95),
-            CGColor(red: 1, green: 1, blue: 1, alpha: 0.95)
+            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.35),
+            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.92),
+            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
         ]
         strokeGradient.startPoint = CGPoint(x: 0.0, y: 0.5)
         strokeGradient.endPoint = CGPoint(x: 1.0, y: 0.5)

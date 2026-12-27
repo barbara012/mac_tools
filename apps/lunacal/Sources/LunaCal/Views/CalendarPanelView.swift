@@ -211,6 +211,8 @@ public struct CalendarPanelView: View {
 
             Spacer()
 
+            LunaCalUpdatePill(updater: AppDelegate.updater)
+
             IconHoverButton(systemName: "gearshape", help: "偏好设置") {
                 SettingsWindowController.shared.show()
             }
@@ -591,5 +593,31 @@ public struct IconHoverButton: View {
         .buttonStyle(.plain)
         .help(help)
         .onHover { hovered = $0 }
+    }
+}
+
+private struct LunaCalUpdatePill: View {
+    @ObservedObject var updater: MacToolsUpdater
+
+    var body: some View {
+        if let release = updater.status.availableRelease {
+            Button {
+                updater.presentUpdateWindow()
+            } label: {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Color(red: 0.188, green: 0.820, blue: 0.345))
+                        .frame(width: 5.5, height: 5.5)
+                    Text("v\(release.version)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color(red: 0.188, green: 0.820, blue: 0.345))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color(red: 0.188, green: 0.820, blue: 0.345).opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .help("发现新版本 \(release.displayVersion)，点击应用内一键更新")
+        }
     }
 }

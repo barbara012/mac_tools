@@ -13,6 +13,7 @@ final class AppState {
     let helperClient = HelperClient()
     let api = CoreApiClient()
     let networkMonitor = NetworkMonitor()
+    let updater = MacToolsUpdater(appID: "iced-americano", appDisplayName: "冰美式")
 
     var settings: AppSettings
     var localOverrides: LocalOverrideConfig
@@ -128,6 +129,10 @@ final class AppState {
             }
         }
         startSubscriptionAutoUpdateLoop()
+        updater.beforeTerminate = { [weak self] in
+            self?.synchronousEmergencyShutdown()
+        }
+        updater.scheduleAutomaticCheck()
     }
 
     func seedStaticGroupsFromConfig() {

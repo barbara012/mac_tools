@@ -66,8 +66,9 @@ final class AppState: ObservableObject {
     @Published var bannerActionTitle: String? = nil
     var bannerActionHandler: (() -> Void)? = nil
 
-    // History
+    // History & Self-Updater
     @Published var history: [CleanupRecord] = []
+    let updater = AppUpdater(appID: "cleanlens")
 
     private let scanner = DeepScanner()
     private let uninstaller = AppUninstaller()
@@ -76,6 +77,7 @@ final class AppState: ObservableObject {
     private var monitorTimer: Timer?
     private var activeCleanTask: Task<Void, Never>?
     private var activeWeChatScanTask: Task<Void, Never>?
+    private var activeScanGeneration: UInt64 = 0
     private var wechatItemIndex: [String: (kind: WeChatMediaKind, idx: Int)] = [:]
 
     init() {
@@ -95,6 +97,7 @@ final class AppState: ObservableObject {
             self.history = await self.cleaner.loadHistory()
         }
         startDiskMonitorTimer()
+        updater.scheduleAutomaticCheck()
     }
 
     deinit {
@@ -140,16 +143,49 @@ final class AppState: ObservableObject {
 
     // MARK: - Computed Totals
 
-    var totalJunkBytes: Int64 {
+    /// Total cleanable (selectable) junk bytes across all categories (excludes read-only System Data insights).
+    var cleanableJunkBytes: Int64 {
+        junkItems.filter(\.isSelectable).reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    /// Total read-only System Data insight bytes (iOS backups, VMs, Docker.raw, swap, var/folders).
+    var reportOnlyJunkBytes: Int64 {
+        junkItems.filter { !$0.isSelectable }.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    /// Combined bytes across all scanned items (cleanable + read-only insights).
+    var totalScannedJunkBytes: Int64 {
         junkItems.reduce(0) { $0 + $1.sizeBytes }
     }
 
+    var totalJunkBytes: Int64 {
+        cleanableJunkBytes
+    }
+
     var safeJunkBytes: Int64 {
-        junkItems.filter { $0.risk == .safe }.reduce(0) { $0 + $1.sizeBytes }
+        junkItems.filter { $0.risk == .safe && $0.isSelectable }.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    var reviewJunkBytes: Int64 {
+        junkItems.filter { ($0.risk == .developer || $0.risk == .caution) && $0.isSelectable }.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func riskBreakdown(for category: JunkCategory) -> (safe: Int64, review: Int64, manual: Int64) {
+        var safe: Int64 = 0
+        var review: Int64 = 0
+        var manual: Int64 = 0
+        for item in junkItems where item.category == category {
+            switch item.risk {
+            case .safe: safe += item.sizeBytes
+            case .developer, .caution: review += item.sizeBytes
+            case .reportOnly: manual += item.sizeBytes
+            }
+        }
+        return (safe, review, manual)
     }
 
     var selectedJunkItems: [JunkItem] {
-        junkItems.filter { $0.isSelected }
+        junkItems.filter { $0.isSelected && $0.isSelectable }
     }
 
     var selectedJunkBytes: Int64 {
@@ -211,27 +247,35 @@ final class AppState: ObservableObject {
         junkItems.filter { $0.category == category }.reduce(0) { $0 + $1.sizeBytes }
     }
 
+    func cleanableJunkBytes(for category: JunkCategory) -> Int64 {
+        junkItems.filter { $0.category == category && $0.isSelectable }.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func hasReportOnlyItems(in category: JunkCategory) -> Bool {
+        junkItems.contains { $0.category == category && !$0.isSelectable }
+    }
+
     func selectedJunkBytes(for category: JunkCategory) -> Int64 {
-        junkItems.filter { $0.category == category && $0.isSelected }.reduce(0) { $0 + $1.sizeBytes }
+        junkItems.filter { $0.category == category && $0.isSelected && $0.isSelectable }.reduce(0) { $0 + $1.sizeBytes }
     }
 
     // MARK: - Selection Helpers
 
     func toggleJunkSelection(id: String) {
-        if let idx = junkItems.firstIndex(where: { $0.id == id }) {
+        if let idx = junkItems.firstIndex(where: { $0.id == id }), junkItems[idx].isSelectable {
             junkItems[idx].isSelected.toggle()
         }
     }
 
     func selectSafeOnly() {
         for idx in junkItems.indices {
-            junkItems[idx].isSelected = (junkItems[idx].risk == .safe)
+            junkItems[idx].isSelected = (junkItems[idx].risk == .safe && junkItems[idx].isSelectable)
         }
     }
 
     func selectSafeAndDev() {
         for idx in junkItems.indices {
-            junkItems[idx].isSelected = (junkItems[idx].risk == .safe || junkItems[idx].risk == .developer)
+            junkItems[idx].isSelected = ((junkItems[idx].risk == .safe || junkItems[idx].risk == .developer) && junkItems[idx].isSelectable)
         }
     }
 
@@ -243,7 +287,7 @@ final class AppState: ObservableObject {
 
     func setCategorySelection(_ category: JunkCategory, selected: Bool) {
         for idx in junkItems.indices where junkItems[idx].category == category {
-            junkItems[idx].isSelected = selected
+            junkItems[idx].isSelected = selected && junkItems[idx].isSelectable
         }
     }
 
@@ -251,6 +295,8 @@ final class AppState: ObservableObject {
 
     func runSmartScan() {
         guard !isScanningJunk else { return }
+        activeScanGeneration &+= 1
+        let scanGen = activeScanGeneration
         isScanningJunk = true
         scanProgressFraction = 0.06
         scanStatusMessage = "正在多核并发扫描..."
@@ -258,34 +304,45 @@ final class AppState: ObservableObject {
         refreshDiskStatus()
 
         let start = Date()
+        let totalCategories = Double(max(1, JunkCategory.allCases.count))
         Task { [weak self] in
             guard let self else { return }
             var completedCats = 0
             let finalItems = await self.scanner.scanAllJunk(
                 progress: { [weak self] msg in
                     Task { @MainActor in
-                        self?.scanStatusMessage = msg
+                        guard let self, self.isScanningJunk, self.activeScanGeneration == scanGen else { return }
+                        self.scanStatusMessage = msg
                     }
                 },
                 onBatch: { [weak self] _, batch in
                     Task { @MainActor in
-                        guard let self else { return }
+                        guard let self, self.isScanningJunk, self.activeScanGeneration == scanGen else { return }
                         completedCats += 1
-                        self.scanProgressFraction = Double(completedCats) / 6.0
+                        self.scanProgressFraction = min(1.0, Double(completedCats) / totalCategories)
                         if !batch.isEmpty {
-                            self.junkItems.append(contentsOf: batch)
-                            self.junkItems.sort { $0.sizeBytes > $1.sizeBytes }
+                            let existingIDs = Set(self.junkItems.map(\.id))
+                            let fresh = batch.filter { !existingIDs.contains($0.id) }
+                            if !fresh.isEmpty {
+                                self.junkItems.append(contentsOf: fresh)
+                                self.junkItems.sort { $0.sizeBytes > $1.sizeBytes }
+                            }
                         }
                     }
                 }
             )
 
+            guard self.activeScanGeneration == scanGen else { return }
             let elapsed = String(format: "%.1f", Date().timeIntervalSince(start))
             self.junkItems = finalItems
             self.hasScannedJunk = true
             self.isScanningJunk = false
             self.scanProgressFraction = 1.0
-            self.scanStatusMessage = "扫描完成（耗时 \(elapsed) 秒）· 发现 \(ByteFmt.string(self.totalJunkBytes))，安全推荐 \(ByteFmt.string(self.safeJunkBytes))"
+            if self.reportOnlyJunkBytes > 0 {
+                self.scanStatusMessage = "扫描完成（耗时 \(elapsed) 秒）· 可清理 \(ByteFmt.string(self.cleanableJunkBytes))，另透视系统占用 \(ByteFmt.string(self.reportOnlyJunkBytes))"
+            } else {
+                self.scanStatusMessage = "扫描完成（耗时 \(elapsed) 秒）· 发现 \(ByteFmt.string(self.cleanableJunkBytes))，安全推荐 \(ByteFmt.string(self.safeJunkBytes))"
+            }
             self.refreshDiskStatus()
             SoundCue.playScanComplete()
 
@@ -605,8 +662,22 @@ final class AppState: ObservableObject {
     func cleanSelectedJunk() {
         let targets = selectedJunkItems
         guard !targets.isEmpty, !isCleaning else { return }
+        executeJunkCleanup(targets: targets, summaryTitle: "深度垃圾清理（\(targets.count) 项）")
+    }
+
+    func cleanSingleJunkItem(_ item: JunkItem) {
+        guard item.isSelectable, !isCleaning else { return }
+        executeJunkCleanup(targets: [item], summaryTitle: "单项清理：\(item.name)")
+    }
+
+    private func executeJunkCleanup(targets: [JunkItem], summaryTitle: String) {
         isCleaning = true
         let mode = deletionMode
+        let freeBefore = DiskMetrics.currentDiskStatus().rawFreeBytes
+        let hadSnapshotAction = targets.contains { $0.actionKind == .thinSnapshots }
+        let expectsImmediateFreeGain = (mode == .permanentDelete)
+            || targets.contains { $0.actionKind == .emptyTrash || $0.actionKind == .runSafeCommand }
+
         cleanProgress = CleanProgress(
             currentItemName: targets.first?.name ?? "准备清理",
             subDetail: "正在启动安全清理（共 \(targets.count) 项）...",
@@ -630,7 +701,7 @@ final class AppState: ObservableObject {
                 mode: mode,
                 reclaimedBytes: outcome.reclaimedBytes,
                 itemCount: outcome.succeededCount,
-                summary: "深度垃圾清理（\(outcome.succeededCount) 项）",
+                summary: summaryTitle,
                 failedCount: outcome.failedItems.count
             )
             self.history = await self.cleaner.appendHistory(record)
@@ -639,16 +710,92 @@ final class AppState: ObservableObject {
             self.cleanProgress = nil
             self.refreshDiskStatus()
 
-            if outcome.failedItems.isEmpty {
-                let note = mode == .moveToTrash ? "已安全移至废纸篓，随时可还原；清空废纸篓可立刻释放全部可用容量" : "所有项目已彻底移除，硬盘可用空间已即时释放"
+            // Post-clean APFS snapshot reconciliation: detect when local snapshots hold deleted blocks
+            let freeAfter = self.diskStatus.rawFreeBytes
+            let actualFreeDelta = max(0, freeAfter - freeBefore)
+            var snapshotHintCount = 0
+            if expectsImmediateFreeGain && !hadSnapshotAction
+                && outcome.reclaimedBytes >= 200 * 1024 * 1024
+                && actualFreeDelta < outcome.reclaimedBytes / 2 {
+                let snapshots = await Task.detached(priority: .utility) {
+                    DiskMetrics.listLocalTimeMachineSnapshots()
+                }.value
+                snapshotHintCount = snapshots.count
+            }
+
+            if snapshotHintCount > 0 {
+                SoundCue.playCleanSuccess()
+                let reclaimed = outcome.reclaimedBytes
+                self.showBanner(
+                    "已清理 \(ByteFmt.string(reclaimed))，但磁盘可用空间仅增加 \(ByteFmt.string(actualFreeDelta))——检测到 \(snapshotHintCount) 个 APFS 本地快照正锁定已删数据块。",
+                    warning: true,
+                    actionTitle: "立即释放快照",
+                    action: { [weak self] in
+                        self?.thinAPFSSnapshotsNow(suggestedBytes: reclaimed)
+                    }
+                )
+            } else if outcome.failedItems.isEmpty {
+                let note = expectsImmediateFreeGain
+                    ? "所有项目已彻底移除，硬盘可用空间已即时释放"
+                    : "已安全移至废纸篓，随时可还原；清空废纸篓可立刻释放全部可用容量"
                 SoundCue.playCleanSuccess()
                 self.celebrationResult = (ByteFmt.string(outcome.reclaimedBytes), note)
             } else {
                 SoundCue.playCleanSuccess()
-                self.showBanner("已完成 \(outcome.succeededCount) 项（\(ByteFmt.string(outcome.reclaimedBytes))），\(outcome.failedItems.count) 项因占用或权限跳过", warning: true)
+                let firstErr = outcome.failedItems.first?.error ?? ""
+                let detail = firstErr.isEmpty ? "" : "（\(firstErr)）"
+                self.showBanner("已完成 \(outcome.succeededCount) 项（\(ByteFmt.string(outcome.reclaimedBytes))），\(outcome.failedItems.count) 项跳过\(detail)", warning: true)
             }
 
             self.runSmartScan()
+        }
+    }
+
+    func thinAPFSSnapshotsNow(suggestedBytes: Int64 = 0) {
+        guard !isCleaning else { return }
+        bannerMessage = nil
+        bannerActionTitle = nil
+        bannerActionHandler = nil
+        isCleaning = true
+
+        let targetBytes = max(20_000_000_000, max(suggestedBytes, diskStatus.purgeableBytes))
+        cleanProgress = CleanProgress(
+            currentItemName: "APFS 本地快照瘦身",
+            subDetail: "正在执行 tmutil thinlocalsnapshots / \(targetBytes) 4 ...",
+            completed: 0,
+            total: 1,
+            reclaimedSoFar: 0
+        )
+
+        activeCleanTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.cleaner.thinLocalSnapshotsNow(targetBytes: targetBytes)
+            self.activeCleanTask = nil
+            self.isCleaning = false
+            self.cleanProgress = nil
+            self.refreshDiskStatus()
+
+            if result.ok {
+                let record = CleanupRecord(
+                    id: UUID(),
+                    date: Date(),
+                    mode: .permanentDelete,
+                    reclaimedBytes: result.freedBytes,
+                    itemCount: 1,
+                    summary: "APFS 本地快照瘦身",
+                    failedCount: 0
+                )
+                self.history = await self.cleaner.appendHistory(record)
+                SoundCue.playCleanSuccess()
+                if result.freedBytes > 0 {
+                    self.celebrationResult = (ByteFmt.string(result.freedBytes), "APFS 本地快照已瘦身，被锁定的可用空间已正式归还系统")
+                } else {
+                    self.showBanner("APFS 快照瘦身命令已执行完成，macOS 将在后台逐步回收剩余块", warning: false)
+                }
+                self.runSmartScan()
+            } else {
+                self.showBanner("APFS 快照瘦身未返回成功，可能需要稍后重试或检查时间机器状态", warning: true)
+            }
         }
     }
 

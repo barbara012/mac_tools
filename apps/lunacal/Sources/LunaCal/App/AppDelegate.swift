@@ -3,6 +3,8 @@ import SwiftUI
 
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    public static let updater = MacToolsUpdater(appID: "lunacal", appDisplayName: "LunaCal")
+
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var contextMenu: NSMenu?
@@ -31,6 +33,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         setupPopover()
         setupObservers()
         setupGlobalHotKey()
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            Self.updater.scheduleAutomaticCheck()
+        }
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -58,6 +63,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         let prefItem = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences), keyEquivalent: ",")
         prefItem.target = self
         menu.addItem(prefItem)
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 LunaCal", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -282,6 +290,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         let prefItem = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences), keyEquivalent: ",")
         prefItem.target = self
         appMenu.addItem(prefItem)
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        appMenu.addItem(updateItem)
         appMenu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 LunaCal", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -312,6 +323,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
 
     @objc private func openPreferences() {
         SettingsWindowController.shared.show()
+    }
+
+    @objc private func checkForUpdates() {
+        popover?.performClose(nil)
+        Self.updater.checkForUpdates(manual: true, openWindow: true)
     }
 
     @objc private func quitApp() {

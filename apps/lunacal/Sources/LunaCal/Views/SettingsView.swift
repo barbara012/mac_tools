@@ -244,6 +244,8 @@ public struct CalendarSettingsView: View {
 // MARK: - About Settings
 
 public struct AboutSettingsView: View {
+    @ObservedObject private var updater = AppDelegate.updater
+
     public init() {}
 
     private var versionString: String {
@@ -272,7 +274,22 @@ public struct AboutSettingsView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
+
+            if let release = updater.status.availableRelease {
+                Button("发现新版本 \(release.displayVersion) · 一键更新") {
+                    updater.presentUpdateWindow()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.157, green: 0.718, blue: 0.318))
+                .padding(.top, 4)
+            } else {
+                Button(updater.status == .checking ? "正在检查更新…" : "检查更新…") {
+                    updater.checkForUpdates(manual: true, openWindow: true)
+                }
+                .disabled(updater.status.isBusy)
+                .padding(.top, 4)
+            }
         }
-        .frame(width: 440, height: 240)
+        .frame(width: 440, height: 270)
     }
 }

@@ -2,33 +2,55 @@ import AppKit
 import IcedAmericanoCore
 import SwiftUI
 
+// MARK: - Apple Pro Dark Unified Palette (Synced with CleanLens: Achromatic Charcoal + Green / Amber / Gray)
+
 enum BrandColors {
-    static let accentBlue = Color(red: 0.06, green: 0.54, blue: 1.0)
-    static let accentElectric = Color(red: 0.24, green: 0.86, blue: 1.0)
-    static let accentGreen = Color(red: 0.19, green: 0.86, blue: 0.45)
-    static let accentOrange = Color(red: 1.0, green: 0.62, blue: 0.08)
-    static let accentRed = Color(red: 1.0, green: 0.29, blue: 0.25)
-    static let accentPurple = Color(red: 0.72, green: 0.36, blue: 0.98)
-    static let accentCoffee = Color(red: 0.82, green: 0.58, blue: 0.36)
+    // Disciplined semantic accents (Safe Green / Warm Amber / Destructive Red / Neutral Slate)
+    static let accentGreen = Color(red: 0.188, green: 0.820, blue: 0.345)        // #30D158
+    static let accentGreenFill = Color(red: 0.157, green: 0.718, blue: 0.318)    // Rich CTA fill with crisp white text
+    static let accentOrange = Color(red: 0.996, green: 0.608, blue: 0.165)       // #FE9B2A warm refined amber
+    static let accentRed = Color(red: 0.92, green: 0.27, blue: 0.24)             // Calm destructive red
+    static let accentBlue = accentGreen                                          // Unified primary active accent
+    static let accentElectric = accentGreen
+    static let accentPurple = Color(red: 0.596, green: 0.596, blue: 0.616)       // Neutral slate gray
+    static let accentCoffee = Color(red: 0.76, green: 0.58, blue: 0.39)
 
     static func baseCanvas(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.032, green: 0.035, blue: 0.048) : Color(red: 0.945, green: 0.952, blue: 0.972)
+        scheme == .dark
+            ? Color(red: 0.094, green: 0.094, blue: 0.102)                       // #18181A pure neutral charcoal
+            : Color(red: 0.953, green: 0.955, blue: 0.962)
     }
 
     static func panelSurface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.115, green: 0.122, blue: 0.145).opacity(0.86) : Color.white.opacity(0.86)
+        scheme == .dark
+            ? Color(red: 0.130, green: 0.130, blue: 0.141)                       // #212124 matte charcoal card
+            : Color.white.opacity(0.92)
+    }
+
+    static func panelElevated(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.158, green: 0.158, blue: 0.171)                       // #28282C
+            : Color.white
     }
 
     static func panelRecessed(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.044)
+        scheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
     }
 
     static func pill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.058)
+        scheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.058)
+    }
+
+    static func controlActive(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.09)
+    }
+
+    static func hairline(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.06)
     }
 }
 
-// MARK: - Native macOS 27 Interactive Liquid Glass Wrappers
+// MARK: - Native macOS Liquid Glass Wrappers & Crisp Pro Dark Surfaces
 
 extension View {
     @ViewBuilder
@@ -56,13 +78,13 @@ extension View {
         }
     }
 
-    /// Sculpted borderless translucent spatial deck (ZERO harsh wireframe strokes — pure light & depth).
-    func spatialPanel(cornerRadius: CGFloat = 22) -> some View {
+    /// Clean matte charcoal panel with whisper-soft 0.5pt hairline (zero noisy shadows or colored washes).
+    func spatialPanel(cornerRadius: CGFloat = 18) -> some View {
         self.modifier(SpatialPanelModifier(cornerRadius: cornerRadius))
     }
 
-    /// Tactile macOS pointer hover lift with whisper-soft surface bloom.
-    func hoverLift(scale: CGFloat = 1.015) -> some View {
+    /// Subtle macOS pointer hover lift.
+    func hoverLift(scale: CGFloat = 1.012) -> some View {
         self.modifier(HoverLiftModifier(scale: scale))
     }
 }
@@ -73,18 +95,19 @@ private struct SpatialPanelModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        // Pure single-pass GPU surface (NO live WindowServer .ultraThinMaterial blur inside ScrollViews!)
-        // Keeps native Liquid Glass strictly for floating chrome while unlocking locked 120fps scrolling.
         content
             .background(
                 shape
                     .fill(BrandColors.panelSurface(scheme))
                     .shadow(
-                        color: scheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.045),
-                        radius: scheme == .dark ? 14 : 10,
+                        color: scheme == .dark ? Color.clear : Color.black.opacity(0.04),
+                        radius: scheme == .dark ? 0 : 8,
                         x: 0,
-                        y: scheme == .dark ? 6 : 4
+                        y: scheme == .dark ? 0 : 3
                     )
+            )
+            .overlay(
+                shape.strokeBorder(BrandColors.hairline(scheme), lineWidth: 0.5)
             )
             .clipShape(shape)
     }
@@ -97,7 +120,7 @@ private struct HoverLiftModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scaleEffect(hovered ? scale : 1.0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.70), value: hovered)
+            .animation(.easeOut(duration: 0.16), value: hovered)
             .onHover { hovered = $0 }
     }
 }
@@ -108,16 +131,12 @@ struct TactileScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.60), value: configuration.isPressed)
+            .animation(.spring(response: 0.20, dampingFraction: 0.68), value: configuration.isPressed)
     }
 }
 
-// MARK: - Living Throughput-Reactive Atmospheric Mesh Canvas
+// MARK: - Serene Achromatic Pro Dark Canvas (Zero Loud Colored Background Casts)
 
-/// Ultra-refined GPU atmospheric light field sitting behind the full-bleed spatial canvas.
-/// - Stopped: Calm Obsidian Espresso Velvet (Dark) / Architectural Alabaster Mist (Light)
-/// - Running: Smoothly transitions into deep electric cobalt + glacial cyan + emerald tide driven by throughput tier!
-/// - Zero continuous timer ticks -> strictly 0.0% idle CPU while keeping native 120Hz Liquid Glass refraction!
 struct AmbientAtmosphereCanvas: View, Equatable {
     let isRunning: Bool
     let throughputTier: Int
@@ -128,94 +147,8 @@ struct AmbientAtmosphereCanvas: View, Equatable {
     }
 
     var body: some View {
-        let intensity: Double = switch throughputTier {
-        case 0: 0.0
-        case 1: 0.35
-        case 2: 0.58
-        case 3: 0.80
-        default: 1.0
-        }
-        let shift: Float = Float(intensity) * 0.06
-
-        MeshGradient(
-            width: 3,
-            height: 3,
-            points: [
-                SIMD2(0.0, 0.0), SIMD2(0.5 + shift * 0.4, 0.0), SIMD2(1.0, 0.0),
-                SIMD2(0.0, 0.5 - shift * 0.4), SIMD2(0.50 + shift, 0.44 - shift * 0.6), SIMD2(1.0, 0.5 + shift * 0.4),
-                SIMD2(0.0, 1.0), SIMD2(0.48 - shift * 0.5, 1.0), SIMD2(1.0, 1.0)
-            ],
-            colors: meshColors(intensity: intensity)
-        )
-        .animation(.easeInOut(duration: 1.2), value: throughputTier)
-        .animation(.easeInOut(duration: 0.8), value: isRunning)
-        .ignoresSafeArea()
-    }
-
-    private func meshColors(intensity: Double) -> [Color] {
-        if scheme == .dark {
-            if isRunning {
-                return [
-                    Color(red: 0.025, green: 0.045, blue: 0.115),
-                    Color(red: 0.030, green: 0.090 + intensity * 0.05, blue: 0.220 + intensity * 0.08),
-                    Color(red: 0.025, green: 0.055, blue: 0.130),
-
-                    Color(red: 0.030, green: 0.040, blue: 0.075),
-                    Color(red: 0.040, green: 0.130 + intensity * 0.07, blue: 0.250 + intensity * 0.08),
-                    Color(red: 0.030, green: 0.095 + intensity * 0.04, blue: 0.145),
-
-                    Color(red: 0.025, green: 0.028, blue: 0.042),
-                    Color(red: 0.035, green: 0.055, blue: 0.110),
-                    Color(red: 0.032, green: 0.030, blue: 0.048)
-                ]
-            } else {
-                // Calm Obsidian Espresso Velvet
-                return [
-                    Color(red: 0.048, green: 0.042, blue: 0.046),
-                    Color(red: 0.068, green: 0.052, blue: 0.048),
-                    Color(red: 0.038, green: 0.042, blue: 0.058),
-
-                    Color(red: 0.035, green: 0.035, blue: 0.042),
-                    Color(red: 0.062, green: 0.050, blue: 0.050),
-                    Color(red: 0.038, green: 0.045, blue: 0.066),
-
-                    Color(red: 0.028, green: 0.028, blue: 0.034),
-                    Color(red: 0.040, green: 0.038, blue: 0.046),
-                    Color(red: 0.030, green: 0.032, blue: 0.044)
-                ]
-            }
-        } else {
-            if isRunning {
-                return [
-                    Color(red: 0.89, green: 0.94, blue: 1.00),
-                    Color(red: 0.84, green: 0.93, blue: 1.00),
-                    Color(red: 0.90, green: 0.96, blue: 0.99),
-
-                    Color(red: 0.94, green: 0.96, blue: 0.99),
-                    Color(red: 0.86, green: 0.94, blue: 1.00),
-                    Color(red: 0.89, green: 0.97, blue: 0.95),
-
-                    Color(red: 0.95, green: 0.96, blue: 0.98),
-                    Color(red: 0.91, green: 0.94, blue: 0.99),
-                    Color(red: 0.95, green: 0.95, blue: 0.97)
-                ]
-            } else {
-                // Architectural Alabaster & Warm Crema Mist
-                return [
-                    Color(red: 0.965, green: 0.952, blue: 0.940),
-                    Color(red: 0.955, green: 0.952, blue: 0.962),
-                    Color(red: 0.935, green: 0.950, blue: 0.978),
-
-                    Color(red: 0.952, green: 0.952, blue: 0.962),
-                    Color(red: 0.968, green: 0.954, blue: 0.942),
-                    Color(red: 0.938, green: 0.948, blue: 0.972),
-
-                    Color(red: 0.942, green: 0.944, blue: 0.958),
-                    Color(red: 0.950, green: 0.948, blue: 0.958),
-                    Color(red: 0.940, green: 0.944, blue: 0.960)
-                ]
-            }
-        }
+        BrandColors.baseCanvas(scheme)
+            .ignoresSafeArea()
     }
 }
 
@@ -237,13 +170,13 @@ struct AppIconBadge: View {
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
         } else {
             Image(systemName: "cup.and.saucer.fill")
                 .font(.system(size: size * 0.55, weight: .semibold))
                 .foregroundStyle(BrandColors.accentCoffee)
                 .frame(width: size, height: size)
-                .background(BrandColors.accentCoffee.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+                .background(BrandColors.accentCoffee.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
         }
     }
 }
@@ -293,7 +226,7 @@ struct LatencySignalPill: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(tint.opacity(delayMs == nil ? 0.08 : 0.14), in: Capsule())
+        .background(tint.opacity(delayMs == nil ? 0.08 : 0.13), in: Capsule())
 
         if let onTap {
             Button(action: onTap) { content }
@@ -311,7 +244,7 @@ struct PolicyTag: View {
         switch policy.uppercased() {
         case "DIRECT": return BrandColors.accentGreen
         case "REJECT", "REJECT-DROP": return BrandColors.accentRed
-        default: return BrandColors.accentBlue
+        default: return BrandColors.accentOrange
         }
     }
 
@@ -322,33 +255,20 @@ struct PolicyTag: View {
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(tint.opacity(0.15), in: Capsule())
+            .background(tint.opacity(0.14), in: Capsule())
     }
 }
 
 struct ProcessMonogramBadge: View {
     let processName: String
-
-    private var paletteColor: Color {
-        let colors: [Color] = [
-            BrandColors.accentBlue,
-            BrandColors.accentGreen,
-            BrandColors.accentPurple,
-            BrandColors.accentOrange,
-            BrandColors.accentElectric,
-            BrandColors.accentCoffee
-        ]
-        var hash = 0
-        for scalar in processName.unicodeScalars { hash = (hash &* 31) &+ Int(scalar.value) }
-        return colors[abs(hash) % colors.count]
-    }
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let letter = processName.first.map { String($0).uppercased() } ?? "•"
         Text(letter)
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .foregroundStyle(paletteColor)
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(.primary.opacity(0.80))
             .frame(width: 26, height: 26)
-            .background(paletteColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
     }
 }

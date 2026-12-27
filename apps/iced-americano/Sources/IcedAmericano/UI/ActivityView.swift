@@ -147,10 +147,10 @@ struct ActivityView: View {
                         Button(lvl) { logLevelFilter = lvl }
                             .buttonStyle(.plain)
                             .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(sel ? .white : .secondary)
+                            .foregroundStyle(sel ? .primary : .secondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(sel ? BrandColors.accentBlue : BrandColors.pill(scheme)))
+                            .background(Capsule().fill(sel ? BrandColors.controlActive(scheme) : BrandColors.pill(scheme)))
                     }
                 }
                 Button("清空") { state.clearLogs() }
@@ -204,8 +204,8 @@ struct ActivityView: View {
                                         .fill(
                                             LinearGradient(
                                                 colors: [
-                                                    BrandColors.accentBlue.opacity(scheme == .dark ? 0.16 : 0.08),
-                                                    BrandColors.accentElectric.opacity(0.02)
+                                                    BrandColors.accentGreen.opacity(scheme == .dark ? 0.11 : 0.07),
+                                                    Color.clear
                                                 ],
                                                 startPoint: .leading,
                                                 endPoint: .trailing
@@ -263,7 +263,7 @@ struct ActivityView: View {
                                 }
                                 .background(
                                     RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .fill(isSel ? BrandColors.accentBlue.opacity(scheme == .dark ? 0.22 : 0.13) : BrandColors.panelSurface(scheme))
+                                        .fill(isSel ? BrandColors.accentGreen.opacity(scheme == .dark ? 0.14 : 0.09) : BrandColors.panelSurface(scheme))
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                             }
@@ -336,7 +336,7 @@ struct ActivityView: View {
                         quickRuleButton("直连", tint: BrandColors.accentGreen) {
                             state.addOverrideRule(makeRule("DIRECT"))
                         }
-                        quickRuleButton("走代理", tint: BrandColors.accentBlue) {
+                        quickRuleButton("走代理", tint: BrandColors.accentOrange) {
                             state.addOverrideRule(makeRule(primaryProxyGroup))
                         }
                         quickRuleButton("拒绝", tint: BrandColors.accentRed) {

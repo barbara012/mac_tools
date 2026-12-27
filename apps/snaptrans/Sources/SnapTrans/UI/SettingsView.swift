@@ -514,6 +514,10 @@ struct SettingsView: View {
                         }
                     }
                 }
+
+                settingsCard {
+                    SnapTransUpdateRow(updater: state.updater)
+                }
             }
             .padding(20)
         }
@@ -757,6 +761,59 @@ private struct HotkeyRecorderButton: View {
         if let m = monitor {
             NSEvent.removeMonitor(m)
             monitor = nil
+        }
+    }
+}
+
+private struct SnapTransUpdateRow: View {
+    @ObservedObject var updater: MacToolsUpdater
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    Text("SnapTrans \(updater.currentDisplayVersion)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                    if let rel = updater.status.availableRelease {
+                        Text("可更新至 \(rel.displayVersion)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.188, green: 0.820, blue: 0.345))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color(red: 0.188, green: 0.820, blue: 0.345).opacity(0.14), in: Capsule())
+                    }
+                }
+                Text("支持应用内静默下载、SHA-256 校验与一键替换重启")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if updater.status.availableRelease != nil {
+                Button("一键下载更新") {
+                    updater.presentUpdateWindow()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(red: 0.157, green: 0.718, blue: 0.318), in: Capsule())
+            } else {
+                Button(updater.status == .checking ? "检查中…" : "检查更新") {
+                    updater.checkForUpdates(manual: true, openWindow: true)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(SnapTheme.wellFill(scheme), in: Capsule())
+                .disabled(updater.status.isBusy)
+            }
         }
     }
 }

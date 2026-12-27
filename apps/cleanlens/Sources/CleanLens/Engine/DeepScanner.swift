@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Stateless, lock-free multi-core scanner powered by `FastDiskSizer` (C-level `fts_open`).
+/// Stateless, lock-free multi-core scanner powered by `FastDiskSizer` (`getattrlistbulk` + `fts_open` fallback).
 /// Uses bounded sliding-window concurrency + cooperative cancellation so UI stays silky-smooth.
 struct DeepScanner: Sendable {
     private let homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -16,9 +16,14 @@ struct DeepScanner: Sendable {
         progress: @Sendable @escaping (String) -> Void,
         onBatch: @Sendable @escaping (JunkCategory, [JunkItem]) -> Void
     ) async -> [JunkItem] {
-        await withTaskGroup(of: (JunkCategory, [JunkItem]).self) { group in
+        let home = homeURL
+        // Run unavailable simulator discovery ONCE concurrently so devJunk & systemData never double-count Devices/
+        let unavailableSimTask = Task {
+            await SystemDataProbes.probeUnavailableSimulatorInfo(homeURL: home)
+        }
+        return await withTaskGroup(of: (JunkCategory, [JunkItem]).self) { group in
             group.addTask {
-                progress("正在并发扫描废纸篓、日志与浏览器缓存...")
+                progress("正在并发扫描废纸篓、快照与系统数据...")
                 let items = await self.scanTrashAndSnapshots()
                 return (.trashAndSnapshots, items)
             }
@@ -35,8 +40,21 @@ struct DeepScanner: Sendable {
                 return (.containerCaches, items)
             }
             group.addTask {
-                let items = await self.scanDeveloperJunk()
+                let unavailable = await unavailableSimTask.value
+                let items = await self.scanDeveloperJunk(excludingSimulatorUDIDs: unavailable.udids)
                 return (.devJunk, items)
+            }
+            group.addTask {
+                let items = await SystemDataProbes.scanAIAndContainers(homeURL: home)
+                return (.aiAndContainers, items)
+            }
+            group.addTask {
+                let unavailable = await unavailableSimTask.value
+                let items = await SystemDataProbes.scanSystemDataUnpacked(
+                    homeURL: home,
+                    precomputedUnavailableSims: unavailable
+                )
+                return (.systemData, items)
             }
             group.addTask {
                 let items = await self.scanMultiDirectoryAppLeftovers()
@@ -45,11 +63,12 @@ struct DeepScanner: Sendable {
 
             var combined: [JunkItem] = []
             var completed = 0
+            let totalCategories = JunkCategory.allCases.count
             for await (cat, batch) in group {
                 completed += 1
                 combined.append(contentsOf: batch)
                 onBatch(cat, batch)
-                progress("已完成 \(completed)/6 个分类（\(cat.rawValue)）...")
+                progress("已完成 \(completed)/\(totalCategories) 个分类（\(cat.rawValue)）...")
             }
             return combined.sorted { $0.sizeBytes > $1.sizeBytes }
         }
@@ -67,7 +86,8 @@ struct DeepScanner: Sendable {
         ) else { return [] }
 
         let devHandledNames: Set<String> = [
-            "Homebrew", "pip", "uv", "pnpm", "CocoaPods", "com.apple.dt.Xcode", "Yarn", "CleanLensStaging"
+            "Homebrew", "pip", "uv", "pnpm", "CocoaPods", "com.apple.dt.Xcode", "Yarn",
+            "CleanLensStaging", "org.swift.swiftpm", "ms-playwright", "Cypress"
         ]
         let candidates = children.filter { !devHandledNames.contains($0.lastPathComponent) }
         let minBytes: Int64 = 2 * 1024 * 1024
@@ -102,7 +122,7 @@ struct DeepScanner: Sendable {
 
     // MARK: - 2. Developer Junk (Bounded Multi-Core)
 
-    private func scanDeveloperJunk() async -> [JunkItem] {
+    private func scanDeveloperJunk(excludingSimulatorUDIDs: Set<String> = []) async -> [JunkItem] {
         let fm = FileManager.default
         let minBytes: Int64 = 5 * 1024 * 1024
 
@@ -124,7 +144,6 @@ struct DeepScanner: Sendable {
             ("Xcode Archives（历史归档包）", "Library/Developer/Xcode/Archives", "历史打包归档，若已上架或不需要符号化可清理", .caution, .deleteContents),
             ("Xcode 缓存 (com.apple.dt.Xcode)", "Library/Caches/com.apple.dt.Xcode", "Xcode 预览与下载缓存", .safe, .deleteContents),
             ("CoreSimulator 缓存", "Library/Developer/CoreSimulator/Caches", "iOS 模拟器运行时与镜像临时缓存", .safe, .deleteContents),
-            ("CoreSimulator 模拟器设备数据", "Library/Developer/CoreSimulator/Devices", "本地所有 iOS 模拟器实例（含测试数据，清理前请确认）", .caution, .deleteContents),
             ("Gradle 依赖与构建缓存", ".gradle/caches", "Android/Java 构建缓存，编译时会自动按需下载", .developer, .deleteContents),
             ("Gradle Daemon 日志", ".gradle/daemon", "Gradle 后台进程运行日志", .safe, .deleteContents),
             ("Gradle Wrapper 分发包", ".gradle/wrapper/dists", "已下载的各版本 Gradle 压缩包", .developer, .deleteContents),
@@ -158,9 +177,11 @@ struct DeepScanner: Sendable {
                 "ms-playwright", "puppeteer", "mesa_shader_cache", "fontconfig",
                 "matplotlib", "clangd", "go-build", "bazel", "ccache"
             ]
+            let dedicatedAINames: Set<String> = ["huggingface", "lm-studio"]
             for sub in subdirs {
                 if FastDiskSizer.isSymbolicLink(path: sub.path) { continue }
                 let folder = sub.lastPathComponent
+                if dedicatedAINames.contains(folder.lowercased()) { continue }
                 let isSafe = safeDotCacheNames.contains(folder.lowercased())
                 let risk: RiskLevel = isSafe ? .safe : .caution
                 let hint = isSafe ? "~/.cache/\(folder) · 可重建工具缓存" : "~/.cache/\(folder) · 可能含本地模型/运行缓存，请核对"
@@ -214,7 +235,7 @@ struct DeepScanner: Sendable {
             }
         }
 
-        return await boundedCompactMap(targets, maxConcurrency: Self.maxWorkers) { spec in
+        var results: [JunkItem] = await boundedCompactMap(targets, maxConcurrency: Self.maxWorkers) { spec in
             let stats = FastDiskSizer.measure(url: spec.url, isCancelled: { Task.isCancelled })
             guard stats.bytes >= spec.minThreshold else { return nil }
             return JunkItem(
@@ -229,7 +250,49 @@ struct DeepScanner: Sendable {
                 actionKind: spec.action,
                 isSelected: spec.risk.defaultSelected
             )
-        }.sorted { $0.sizeBytes > $1.sizeBytes }
+        }
+
+        // CoreSimulator active devices (excluding unavailable UDIDs already counted under .systemData)
+        let simDevicesRoot = homeURL.appendingPathComponent("Library/Developer/CoreSimulator/Devices")
+        if FastDiskSizer.isRealDirectory(path: simDevicesRoot.path),
+           let children = try? fm.contentsOfDirectory(at: simDevicesRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            let activeDirs = children.filter {
+                !excludingSimulatorUDIDs.contains($0.lastPathComponent) && !FastDiskSizer.isSymbolicLink(path: $0.path)
+            }
+            var activeBytes: Int64 = 0
+            var activeFiles = 0
+            for dir in activeDirs {
+                if Task.isCancelled { break }
+                let st = FastDiskSizer.measure(url: dir, isCancelled: { Task.isCancelled })
+                activeBytes += st.bytes
+                activeFiles += st.files
+            }
+            if activeBytes >= minBytes && !activeDirs.isEmpty {
+                let extraNote = excludingSimulatorUDIDs.isEmpty
+                    ? "本地 iOS 模拟器实例（含测试数据，清理前请确认）"
+                    : "当前可用 iOS 模拟器实例（已剔除系统数据中单独统计的失效模拟器）"
+                let primaryPath = excludingSimulatorUDIDs.isEmpty ? simDevicesRoot.path : activeDirs[0].path
+                let extraPaths = excludingSimulatorUDIDs.isEmpty ? [] : Array(activeDirs.dropFirst().map(\.path))
+                let actionKind: JunkActionKind = excludingSimulatorUDIDs.isEmpty
+                    ? .deleteContents
+                    : (extraPaths.isEmpty ? .deleteItem : .deleteBundleOfPaths)
+                results.append(JunkItem(
+                    id: "dev:\(simDevicesRoot.path)",
+                    name: "CoreSimulator 可用模拟器数据",
+                    detail: "\(extraNote) · \(activeFiles) 个文件",
+                    path: primaryPath,
+                    extraPaths: extraPaths,
+                    category: .devJunk,
+                    risk: .caution,
+                    sizeBytes: activeBytes,
+                    fileCount: activeFiles,
+                    actionKind: actionKind,
+                    isSelected: false
+                ))
+            }
+        }
+
+        return results.sorted { $0.sizeBytes > $1.sizeBytes }
     }
 
     // MARK: - 3. Sandboxed Container Caches (Strictly ONLY Caches Subfolder!)
@@ -525,6 +588,7 @@ struct DeepScanner: Sendable {
         let snapshots = DiskMetrics.listLocalTimeMachineSnapshots(timeoutSeconds: 3.5)
         let disk = DiskMetrics.currentDiskStatus()
         if !snapshots.isEmpty {
+            let targetThinBytes = max(20_000_000_000, disk.purgeableBytes)
             items.append(JunkItem(
                 id: "snapshots:apfs",
                 name: "时间机器 APFS 本地快照（\(snapshots.count) 个）",
@@ -535,6 +599,7 @@ struct DeepScanner: Sendable {
                 sizeBytes: disk.purgeableBytes,
                 fileCount: snapshots.count,
                 actionKind: .thinSnapshots,
+                safeCommand: .thinSnapshots(targetThinBytes),
                 isSelected: false
             ))
         }

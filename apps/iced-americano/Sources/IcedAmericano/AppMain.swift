@@ -170,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "打开主界面", action: #selector(menuOpenDashboard), keyEquivalent: "0")
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "启动 / 停止", action: #selector(menuToggle), keyEquivalent: "t")
         appMenu.addItem(withTitle: "刷新 DNS 缓存", action: #selector(menuFlushDns), keyEquivalent: "r")
@@ -204,6 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func menuOpenDashboard() { openOrFocusDashboard() }
+    @objc private func menuCheckForUpdates() {
+        state.updater.checkForUpdates(manual: true, openWindow: true)
+    }
     @objc private func menuToggle() { state.toggleStartStop() }
     @objc private func menuFlushDns() { state.flushDnsCache() }
     @objc private func menuQuit() { cleanQuit() }

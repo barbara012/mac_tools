@@ -161,11 +161,7 @@ struct PoliciesView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 15)
                             .padding(.vertical, 8)
-                            .background(
-                                LinearGradient(colors: [BrandColors.accentBlue, Color(red: 0.02, green: 0.38, blue: 0.92)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: Capsule()
-                            )
-                            .shadow(color: BrandColors.accentBlue.opacity(0.28), radius: 8, y: 3)
+                            .background(BrandColors.accentGreenFill, in: Capsule())
                     }
                     .buttonStyle(TactileScaleButtonStyle(scale: 0.93))
                 }
@@ -384,16 +380,7 @@ struct PolicyNodeTile: View, Equatable {
     private var tileBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
         if isSelected {
-            shape.fill(
-                LinearGradient(
-                    colors: [
-                        BrandColors.accentBlue.opacity(scheme == .dark ? 0.28 : 0.17),
-                        BrandColors.accentBlue.opacity(scheme == .dark ? 0.14 : 0.08)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
+            shape.fill(BrandColors.accentGreen.opacity(scheme == .dark ? 0.16 : 0.10))
         } else {
             shape.fill(BrandColors.panelRecessed(scheme))
         }

@@ -5,6 +5,8 @@ import Foundation
 @main
 @MainActor
 final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
+    static let updater = MacToolsUpdater(appID: "chatdeck", appDisplayName: "ChatDeck")
+
     private var sidebarController: SidebarWindowController?
     private var stageController: StageWindowController?
     private var appPickerController: AppPickerWindowController?
@@ -46,6 +48,10 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusItemObserver()
         orchestrator.start()
+        Self.updater.beforeTerminate = {
+            WindowOrchestrator.shared.prepareForTermination()
+        }
+        Self.updater.scheduleAutomaticCheck()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -168,6 +174,10 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出 ChatDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -190,6 +200,9 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
         let prefs = NSMenuItem(title: "偏好设置…", action: #selector(openSettings), keyEquivalent: ",")
         prefs.target = self
         appMenu.addItem(prefs)
+        let updateMenuItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateMenuItem.target = self
+        appMenu.addItem(updateMenuItem)
         appMenu.addItem(.separator())
         let hideItem = NSMenuItem(title: "隐藏工作台", action: #selector(menuHideWorkspace), keyEquivalent: "h")
         hideItem.target = self
@@ -264,5 +277,9 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuSelectApp(_ sender: NSMenuItem) {
         WindowOrchestrator.shared.selectApp(at: sender.tag)
+    }
+
+    @objc func checkForUpdates() {
+        Self.updater.checkForUpdates(manual: true, openWindow: true)
     }
 }
