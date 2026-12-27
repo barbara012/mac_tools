@@ -1,12 +1,35 @@
 import AppKit
 import SwiftUI
 
+final class StageWindow: NSWindow {
+    /// Set to true while ChatDeck programmatically aligns the stage window so macOS doesn't silently clamp it
+    /// to a different frame than the sidebar near menu bars or multi-monitor seams.
+    var isProgrammaticFrameUpdate: Bool = false
+    var onPointerDown: (() -> Void)?
+    var onPointerUp: (() -> Void)?
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if isProgrammaticFrameUpdate {
+            return frameRect
+        }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            onPointerDown?()
+        } else if event.type == .leftMouseUp {
+            onPointerUp?()
+        }
+        super.sendEvent(event)
+    }
+}
+
 /// Stage placeholder window shown ONLY when the active slot has no visible native chat window
 /// (e.g., Accessibility onboarding, app not launched yet, launching spinner, window closed, or detached).
 @MainActor
 final class StageWindowController: NSWindowController, NSWindowDelegate {
-    private let stageWindow: NSWindow
-    private var isProgrammaticFrameUpdate: Bool = false
+    private let stageWindow: StageWindow
 
     var isInLiveResize: Bool {
         stageWindow.inLiveResize
@@ -15,7 +38,7 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
     init(orchestrator: WindowOrchestrator, onOpenAppPicker: @escaping () -> Void) {
         let initialFrame = orchestrator.contentFrame
 
-        let win = NSWindow(
+        let win = StageWindow(
             contentRect: initialFrame,
             styleMask: [.titled, .fullSizeContentView, .resizable],
             backing: .buffered,
@@ -25,6 +48,12 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: win)
 
         win.delegate = self
+        win.onPointerDown = {
+            WindowOrchestrator.shared.handleOwnWindowPointerDown(isStage: true)
+        }
+        win.onPointerUp = {
+            WindowOrchestrator.shared.handleOwnWindowPointerUp(isStage: true)
+        }
         win.title = "ChatDeck"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
@@ -66,19 +95,26 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
 
     @discardableResult
     func fastUpdateFrame(_ targetFrame: CGRect, display: Bool = false) -> CGRect {
-        isProgrammaticFrameUpdate = true
-        defer { isProgrammaticFrameUpdate = false }
+        stageWindow.isProgrammaticFrameUpdate = true
+        defer { stageWindow.isProgrammaticFrameUpdate = false }
 
         let current = stageWindow.frame
         let sameSize = abs(current.size.width - targetFrame.size.width) < 0.5
             && abs(current.size.height - targetFrame.size.height) < 0.5
-        if sameSize {
+        let targetCenter = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(targetCenter) })
+        let crossingScreens = (targetScreen != nil && stageWindow.screen != nil && targetScreen != stageWindow.screen)
+
+        if sameSize && !crossingScreens {
             if abs(current.origin.x - targetFrame.origin.x) >= 0.25
                 || abs(current.origin.y - targetFrame.origin.y) >= 0.25 {
                 stageWindow.setFrameOrigin(targetFrame.origin)
             }
         } else {
-            stageWindow.setFrame(targetFrame, display: display, animate: false)
+            stageWindow.setFrame(targetFrame, display: display || crossingScreens, animate: false)
+            if crossingScreens && stageWindow.isVisible && !stageWindow.isMiniaturized {
+                stageWindow.orderFrontRegardless()
+            }
         }
         return stageWindow.frame
     }
@@ -94,12 +130,12 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        guard !isProgrammaticFrameUpdate else { return }
+        guard !stageWindow.isProgrammaticFrameUpdate else { return }
         WindowOrchestrator.shared.handleStageFrameChanged(stageWindow.frame)
     }
 
     func windowDidResize(_ notification: Notification) {
-        guard !isProgrammaticFrameUpdate else { return }
+        guard !stageWindow.isProgrammaticFrameUpdate else { return }
         WindowOrchestrator.shared.handleStageFrameChanged(stageWindow.frame)
     }
 }

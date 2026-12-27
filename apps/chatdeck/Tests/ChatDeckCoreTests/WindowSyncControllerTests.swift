@@ -36,7 +36,6 @@ final class WindowSyncControllerTests: XCTestCase {
         let dragActions = controller.handleSidebarFrameChanged(
             movedSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
@@ -73,8 +72,7 @@ final class WindowSyncControllerTests: XCTestCase {
 
         // User releases mouse at NEW position (500, 240)
         t += 0.01
-        let upActions = controller.handlePointerUp(
-            activeAppLiveFrame: initialContent,
+        let upActions = controller.endOwnWindowInteraction(
             hasActiveNativeWindow: true,
             now: t
         )
@@ -160,36 +158,31 @@ final class WindowSyncControllerTests: XCTestCase {
         _ = controller.handleSidebarFrameChanged(
             newSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
         )
         t += 0.02
-        _ = controller.handlePointerUp(activeAppLiveFrame: initialContent, hasActiveNativeWindow: true, now: t)
+        _ = controller.endOwnWindowInteraction(hasActiveNativeWindow: true, now: t)
 
         // 30ms later, user clicks inside the chat app to type (before app finishes moving to new position!)
         t += 0.03
-        controller.handlePointerDownOutsideOwnWindows(
-            at: CGPoint(x: 600, y: 400),
-            activeAppLiveFrame: initialContent,
-            isActiveAppResizable: true,
-            now: t
-        )
-
-        // VSYNC ticks while app is still at initialContent -> must stay in settlingShell, NEVER snap back!
-        t += 0.01
-        _ = controller.tickVSync(
-            now: t,
-            activeAppLiveFrame: initialContent,
-            isActiveAppResizable: true,
-            hasActiveNativeWindow: true,
-            isAXPusherIdle: true,
-            isMouseDown: true,
-            isOwnWindowInLiveResize: false,
-            currentMouseLocation: CGPoint(x: 600, y: 400)
-        )
-        XCTAssertEqual(controller.workspaceFrame, expectedWorkspace)
+        // VSYNC ticks while mouse is pressed inside chat app (no drag) and app is still at initialContent ->
+        // must stay in settlingShell, NEVER snap back!
+        for _ in 0..<4 {
+            t += 0.01
+            _ = controller.tickVSync(
+                now: t,
+                activeAppLiveFrame: initialContent,
+                isActiveAppResizable: true,
+                hasActiveNativeWindow: true,
+                isAXPusherIdle: true,
+                isMouseDown: true,
+                isOwnWindowInLiveResize: false,
+                currentMouseLocation: CGPoint(x: 600, y: 400)
+            )
+            XCTAssertEqual(controller.workspaceFrame, expectedWorkspace)
+        }
         if case .settlingShell = controller.mode {
             // Expected!
         } else {
@@ -220,23 +213,26 @@ final class WindowSyncControllerTests: XCTestCase {
         let controller = makeController()
         var t: TimeInterval = 300.0
 
-        // User drags chat app from (172, 100) to (372, 200)
-        controller.handlePointerDownOutsideOwnWindows(
-            at: CGPoint(x: 400, y: 780),
-            activeAppLiveFrame: initialContent,
-            isActiveAppResizable: true,
-            now: t
-        )
-
+        // User drags chat app from (172, 100) to (272, 150) — hardware mouse down outside own windows.
         let movedApp1 = CGRect(x: 272, y: 150, width: 1000, height: 700)
         t += 0.01
-        let actions1 = controller.handlePointerDraggedOutsideOwnWindows(
-            at: CGPoint(x: 500, y: 830),
+        let actions1 = controller.tickVSync(
+            now: t,
             activeAppLiveFrame: movedApp1,
             isActiveAppResizable: true,
-            now: t
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 500, y: 830)
         )
         XCTAssertTrue(actions1.contains(where: { if case .applyOwnWindows = $0 { return true }; return false }))
+        if case .followingApp = controller.mode {
+            // Expected!
+        } else {
+            XCTFail("Expected VSYNC to promote directly into .followingApp, got \(controller.mode)")
+        }
+
         // Simulate AppKit applying programmatic frame with 0.5pt rounding
         controller.noteProgrammaticOwnWindowFrames(
             sidebarActual: CGRect(x: 200.5, y: 150.0, width: sidebarWidth, height: 700),
@@ -247,17 +243,27 @@ final class WindowSyncControllerTests: XCTestCase {
         let echoMidDrag = controller.handleSidebarFrameChanged(
             CGRect(x: 100, y: 100, width: sidebarWidth, height: 700),
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: movedApp1,
             now: t + 0.002
         )
         XCTAssertTrue(echoMidDrag.isEmpty, "windowDidMove echo during followingApp must NEVER push back to chat app!")
 
-        // User finishes drag at (372, 200)
+        // User finishes drag at (372, 200) and releases mouse
         let movedApp2 = CGRect(x: 372, y: 200, width: 1000, height: 700)
         t += 0.02
-        _ = controller.handlePointerUp(activeAppLiveFrame: movedApp2, hasActiveNativeWindow: true, now: t)
+        let upActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: movedApp2,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: false,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 600, y: 880)
+        )
+        XCTAssertTrue(upActions.contains(where: { if case .applyOwnWindows = $0 { return true }; return false }))
+        XCTAssertTrue(upActions.contains(where: { if case .schedulePersistWorkspace = $0 { return true }; return false }))
         controller.noteProgrammaticOwnWindowFrames(
             sidebarActual: CGRect(x: 300.0, y: 200.5, width: sidebarWidth, height: 700),
             stageActual: nil
@@ -267,7 +273,6 @@ final class WindowSyncControllerTests: XCTestCase {
         let echoAfterUp = controller.handleSidebarFrameChanged(
             CGRect(x: 300.0, y: 200.5, width: sidebarWidth, height: 700),
             isResize: false,
-            isMouseDown: false,
             isInLiveResize: false,
             currentAppFrame: movedApp2,
             now: t + 0.01
@@ -288,7 +293,6 @@ final class WindowSyncControllerTests: XCTestCase {
         _ = controller.handleSidebarFrameChanged(
             draggedSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
@@ -296,11 +300,15 @@ final class WindowSyncControllerTests: XCTestCase {
 
         // Cursor temporarily moves over the chat app area while dragging the narrow 72px sidebar fast!
         t += 0.01
-        let actions = controller.handlePointerDraggedOutsideOwnWindows(
-            at: CGPoint(x: 450, y: 400),
+        let actions = controller.tickVSync(
+            now: t,
             activeAppLiveFrame: initialContent,
             isActiveAppResizable: true,
-            now: t
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: false,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 450, y: 400)
         )
         XCTAssertTrue(actions.isEmpty)
         if case .draggingShell = controller.mode {
@@ -407,13 +415,12 @@ final class WindowSyncControllerTests: XCTestCase {
         _ = controller.handleSidebarFrameChanged(
             newSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
         )
         t += 0.02
-        _ = controller.handlePointerUp(activeAppLiveFrame: initialContent, hasActiveNativeWindow: true, now: t)
+        _ = controller.endOwnWindowInteraction(hasActiveNativeWindow: true, now: t)
 
         // Target app refuses to move (stays stuck at initialContent across entire 0.90s settle timeout)
         var refreshedHandle = false
@@ -471,13 +478,12 @@ final class WindowSyncControllerTests: XCTestCase {
         _ = controller.handleSidebarFrameChanged(
             newSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
         )
         t += 0.02
-        _ = controller.handlePointerUp(activeAppLiveFrame: initialContent, hasActiveNativeWindow: true, now: t)
+        _ = controller.endOwnWindowInteraction(hasActiveNativeWindow: true, now: t)
 
         // Target app moves to x=472, but macOS clamps y=340 (20pt below menu bar)
         let clampedAppFrame = CGRect(x: 472, y: 340, width: 1000, height: 700)
@@ -555,7 +561,6 @@ final class WindowSyncControllerTests: XCTestCase {
         _ = controller.handleSidebarFrameChanged(
             newSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
@@ -639,21 +644,30 @@ final class WindowSyncControllerTests: XCTestCase {
         )
         let settledApp = CGRect(x: 372, y: 200, width: 1000, height: 700)
 
-        // User immediately grabs chat app titlebar at (500, 880) and drags (+80, -40)
+        // User immediately grabs chat app titlebar at (500, 880) — first tick starts drag probe
         t += 0.02
-        controller.handlePointerDownOutsideOwnWindows(
-            at: CGPoint(x: 500, y: 880),
+        _ = controller.tickVSync(
+            now: t,
             activeAppLiveFrame: settledApp,
             isActiveAppResizable: true,
-            now: t
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 500, y: 880)
         )
+        // Next tick cursor drags (+80, -40) and chat window tracks cursor -> interrupts settle!
         t += 0.01
         let draggedApp = CGRect(x: 452, y: 160, width: 1000, height: 700)
-        let actions = controller.handlePointerDraggedOutsideOwnWindows(
-            at: CGPoint(x: 580, y: 840),
+        let actions = controller.tickVSync(
+            now: t,
             activeAppLiveFrame: draggedApp,
             isActiveAppResizable: true,
-            now: t
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 580, y: 840)
         )
 
         XCTAssertTrue(actions.contains(.cancelAppPushes))
@@ -679,13 +693,12 @@ final class WindowSyncControllerTests: XCTestCase {
         _ = controller.handleSidebarFrameChanged(
             secondScreenSidebar,
             isResize: false,
-            isMouseDown: true,
             isInLiveResize: false,
             currentAppFrame: initialContent,
             now: t
         )
         t += 0.02
-        _ = controller.handlePointerUp(activeAppLiveFrame: initialContent, hasActiveNativeWindow: true, now: t)
+        _ = controller.endOwnWindowInteraction(hasActiveNativeWindow: true, now: t)
 
         // Target app got clamped near top edge of old screen (within 240pt of target, but on a DIFFERENT display!).
         let clampedOnOldScreen = CGRect(x: 272, y: 940, width: 1000, height: 700)
@@ -706,5 +719,245 @@ final class WindowSyncControllerTests: XCTestCase {
         }
         XCTAssertEqual(controller.mode, .idle)
         XCTAssertEqual(controller.workspaceFrame, expectedWorkspace)
+
+        // Even if the stranded app on the old screen jiggles by 2px due to Qt layout after settle ends,
+        // ChatDeck must NOT teleport back to the old display!
+        let jiggledOnOldScreen = CGRect(x: 274, y: 940, width: 1000, height: 700)
+        t += 0.05
+        let jiggleActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: jiggledOnOldScreen,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: false,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: .zero,
+            isActiveAppOnTargetDisplay: false
+        )
+        XCTAssertTrue(jiggleActions.isEmpty)
+        XCTAssertEqual(controller.workspaceFrame, expectedWorkspace)
+    }
+
+    // MARK: - 13. Cross-Monitor App Drag Ignores WindowServer Sidebar Clamping (No Yank-Back)
+
+    func testCrossMonitorAppDragIgnoresWindowServerSidebarClampAndNeverYanksAppBack() {
+        // Reproduce triple-monitor layout: primary display menu bar clamps SidebarPanel to y=227 while
+        // user drags WeChat/Telegram/WeCom upward onto secondary display at y=1216.
+        let screen0Workspace = CGRect(x: 246, y: 227, width: 1182, height: 722)
+        let screen0App = CGRect(x: 318, y: 227, width: 1110, height: 722)
+        let controller = WindowSyncController(workspaceFrame: screen0Workspace, sidebarWidth: sidebarWidth)
+        controller.noteObservedAppBaseline(screen0App)
+        var t: TimeInterval = 1300.0
+
+        // Even BEFORE the first VSYNC tick, if WindowServer delivers an unarmed sidebar move while mouse is held
+        // outside own windows (`isPointerDownInOwnWindow == false`), Gate 2 must ignore it completely!
+        let earlyClamp = controller.handleSidebarFrameChanged(
+            CGRect(x: 246, y: 210, width: sidebarWidth, height: 722),
+            isResize: false,
+            isInLiveResize: false,
+            currentAppFrame: screen0App,
+            now: t
+        )
+        XCTAssertTrue(earlyClamp.isEmpty)
+        XCTAssertEqual(controller.mode, .idle)
+
+        // User drags chat app across Screen 0 -> Screen 1 seam: y=227 -> 449 -> 982 -> 1216
+        let midSeamApp = CGRect(x: 318, y: 449, width: 1110, height: 722)
+        t += 0.01
+        let promoteActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: midSeamApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 650, y: 1150)
+        )
+        XCTAssertTrue(promoteActions.contains(where: { if case .applyOwnWindows = $0 { return true }; return false }))
+        if case .followingApp = controller.mode {
+            // Expected!
+        } else {
+            XCTFail("Expected .followingApp on cross-monitor app drag, got \(controller.mode)")
+        }
+
+        // macOS WindowServer asynchronously clamps `.titled` SidebarPanel back to y=227 at the menu bar!
+        t += 0.008
+        let clampDuringDrag = controller.handleSidebarFrameChanged(
+            CGRect(x: 246, y: 227, width: sidebarWidth, height: 722),
+            isResize: false,
+            isInLiveResize: false,
+            currentAppFrame: midSeamApp,
+            now: t
+        )
+        XCTAssertTrue(clampDuringDrag.isEmpty, "WindowServer sidebar clamp during external app drag MUST be ignored!")
+        XCTAssertEqual(controller.workspaceFrame.origin.y, 449)
+
+        // User completes drag onto upper monitor at y=1216 and releases mouse
+        let upperScreenApp = CGRect(x: 318, y: 1216, width: 1110, height: 722)
+        t += 0.016
+        _ = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: upperScreenApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 650, y: 1917)
+        )
+        XCTAssertEqual(controller.workspaceFrame, CGRect(x: 246, y: 1216, width: 1182, height: 722))
+
+        // Mouse release on upper monitor -> emits final applyOwnWindows & persist, returns to .idle
+        t += 0.016
+        let dropActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: upperScreenApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: false,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 650, y: 1917)
+        )
+        XCTAssertEqual(controller.mode, .idle)
+        XCTAssertTrue(dropActions.contains(where: { if case .applyOwnWindows = $0 { return true }; return false }))
+        XCTAssertTrue(dropActions.contains(where: { if case .schedulePersistWorkspace = $0 { return true }; return false }))
+
+        controller.noteProgrammaticOwnWindowFrames(
+            sidebarActual: CGRect(x: 246, y: 1216, width: sidebarWidth, height: 722),
+            stageActual: nil
+        )
+
+        // Late WindowServer seam clamp (y=982) arriving 40ms after drop MUST NOT yank the chat app down!
+        let postDropClamp = controller.handleSidebarFrameChanged(
+            CGRect(x: 246, y: 982, width: sidebarWidth, height: 722),
+            isResize: false,
+            isInLiveResize: false,
+            currentAppFrame: upperScreenApp,
+            now: t + 0.04
+        )
+        XCTAssertTrue(postDropClamp.isEmpty, "Post-drop WindowServer seam clamp must NEVER enter settlingShell or yank app!")
+        XCTAssertEqual(controller.mode, .idle)
+        XCTAssertEqual(controller.workspaceFrame.origin.y, 1216)
+
+        // Even 0.60s AFTER drop, an unarmed WindowServer sidebar move MUST NEVER enter settlingShell or yank the chat app back!
+        let lateUnarmedClamp = controller.handleSidebarFrameChanged(
+            CGRect(x: 246, y: 227, width: sidebarWidth, height: 722),
+            isResize: false,
+            isInLiveResize: false,
+            currentAppFrame: upperScreenApp,
+            now: t + 0.60
+        )
+        XCTAssertTrue(lateUnarmedClamp.isEmpty, "Unarmed sidebar windowDidMove must NEVER yank an external app back!")
+        XCTAssertEqual(controller.mode, .idle)
+        XCTAssertEqual(controller.workspaceFrame.origin.y, 1216)
+    }
+
+    // MARK: - 14. AXObserver Firing Before VSYNC During Mouse-Down Drag Must Not Starve .followingApp
+
+    func testAXMovedBeforeVSyncWhileMouseDownDoesNotPreventFollowingAppPromotion() {
+        let controller = makeController()
+        var t: TimeInterval = 1400.0
+
+        // User starts dragging chat app; AXObserver fires kAXMovedNotification BEFORE 120Hz tickVSync.
+        let movedApp = CGRect(x: 260, y: 320, width: 1000, height: 700)
+        let axActions = controller.handleAXExternalAppMoved(
+            liveFrame: movedApp,
+            isActiveAppResizable: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            now: t
+        )
+        XCTAssertTrue(axActions.isEmpty, "AXObserver must defer to 120Hz VSYNC while mouse is held outside own windows")
+        XCTAssertEqual(controller.mode, .idle)
+
+        // Next 120Hz VSYNC tick sees movedApp != baseline and cleanly promotes into .followingApp!
+        t += 0.008
+        let vsyncActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: movedApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 500, y: 980)
+        )
+        XCTAssertTrue(vsyncActions.contains(where: { if case .applyOwnWindows = $0 { return true }; return false }))
+        if case .followingApp = controller.mode {
+            // Expected!
+        } else {
+            XCTFail("Expected promotion into .followingApp, got \(controller.mode)")
+        }
+
+        // Release mouse -> cleanly runs finishFollowingApp with final applyOwnWindows + persist
+        t += 0.016
+        let dropActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: movedApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: false,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 500, y: 980)
+        )
+        XCTAssertEqual(controller.mode, .idle)
+        XCTAssertTrue(dropActions.contains(where: { if case .applyOwnWindows = $0 { return true }; return false }))
+        XCTAssertTrue(dropActions.contains(where: { if case .schedulePersistWorkspace = $0 { return true }; return false }))
+    }
+
+    // MARK: - 15. Fast App-Window Flick During SettlingShell Interrupts Even With >14pt Lag
+
+    func testFastAppDragDuringSettlingShellInterruptsEvenWithLargeWindowServerLag() {
+        let controller = makeController()
+        var t: TimeInterval = 1500.0
+
+        _ = controller.beginProgrammaticShellMove(
+            newWorkspaceFrame: CGRect(x: 300, y: 200, width: 1072, height: 700),
+            preMoveAppFrame: initialContent,
+            isAppSwitch: true,
+            pushToActiveApp: true,
+            initialPush: true,
+            now: t
+        )
+        let appAtStart = CGRect(x: 372, y: 200, width: 1000, height: 700)
+
+        // User grabs chat app titlebar right after switch -> establishes probe
+        t += 0.02
+        _ = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: appAtStart,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 520, y: 880)
+        )
+
+        // User flicks cursor +55pt upward across a monitor seam, while WindowServer liveFrame lags by 25pt (+30pt)!
+        t += 0.01
+        let laggedApp = CGRect(x: 372, y: 230, width: 1000, height: 700)
+        let actions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: laggedApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 520, y: 935)
+        )
+
+        XCTAssertTrue(actions.contains(.cancelAppPushes))
+        if case .followingApp = controller.mode {
+            // Expected!
+        } else {
+            XCTFail("Fast flick with 25pt lag must still interrupt .settlingShell into .followingApp, got \(controller.mode)")
+        }
+        XCTAssertEqual(controller.workspaceFrame.origin.y, 230)
     }
 }

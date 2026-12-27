@@ -52,7 +52,7 @@ public struct WindowSyncConfig: Sendable, Equatable {
         shellDragEndFallbackDelay: TimeInterval = 0.06,
         titlebarLockMatchTolerance: CGFloat = 6.0,
         predictionClampTolerance: CGFloat = 14.0,
-        interruptSettleDragThreshold: CGFloat = 5.0,
+        interruptSettleDragThreshold: CGFloat = 6.0,
         idleExternalPersistDebounce: TimeInterval = 0.14
     ) {
         self.minimumContentWidth = minimumContentWidth
@@ -99,7 +99,7 @@ public struct ShellSettleState: Equatable, Sendable {
     public var lastSampledAppFrame: CGRect?
     public var lastSampleChangedAt: TimeInterval
     public var isAppSwitch: Bool
-    /// True while waiting for an async unhide/attach before `mainWin` is even available.
+    /// True while waiting for an async unhide/attach before `mainWin` is available.
     public var awaitingWindowAttach: Bool
 }
 
@@ -128,9 +128,9 @@ public enum WindowSyncAction: Equatable, Sendable {
 }
 
 /// Pure, single-authority window orchestration state machine.
-/// Prevents bidirectional feedback loops (`sidebar <-> chat app` ping-pong) by guaranteeing that at any
-/// moment exactly one authority owns `workspaceFrame` and by tracking baseline app movement instead of
-/// blindly snapping ChatDeck back to stale or lagging external window frames.
+/// Ownership is determined strictly by own-window pointer arming (`SidebarPanel.sendEvent` / `StageWindow.sendEvent`)
+/// combined with live hardware `NSEvent.pressedMouseButtons` and 120Hz WindowServer bounds — zero reliance on
+/// fragile global mouse `CGEventTap` hooks that WindowServer swallows during native cross-monitor drags.
 public final class WindowSyncController {
     public let config: WindowSyncConfig
 
@@ -140,23 +140,21 @@ public final class WindowSyncController {
     public private(set) var generation: UInt64 = 0
 
     /// Last actual frame observed on own windows immediately after a programmatic update.
-    /// Used to reject deferred/async AppKit `windowDidMove`/`windowDidResize` echoes.
     public private(set) var lastProgrammaticSidebarFrame: CGRect?
     public private(set) var lastProgrammaticStageFrame: CGRect?
 
-    /// Last settled/observed frame of the active chat app. In `.idle`, ChatDeck only follows the chat app
-    /// when its live WindowServer bounds actually CHANGE relative to this baseline.
+    /// Last settled/observed frame of the active chat app.
     public private(set) var lastObservedAppFrame: CGRect?
 
+    /// True ONLY when a genuine `.leftMouseDown` was delivered directly to ChatDeck's own sidebar/stage window.
     public private(set) var isPointerDownInOwnWindow: Bool = false
 
-    private struct PendingAppDragAnchor {
+    private struct SettleExternalDragProbe {
         let startMouse: CGPoint
         let startAppFrame: CGRect
-        let startedAt: TimeInterval
     }
 
-    private var pendingAppDragAnchor: PendingAppDragAnchor?
+    private var settleDragProbe: SettleExternalDragProbe?
     private var lastIdleExternalMoveAt: TimeInterval = 0
     private var needsPersistAfterIdleMove: Bool = false
 
@@ -230,7 +228,6 @@ public final class WindowSyncController {
         if let pre = preMove {
             let movedFromPre = originDistance(actual, pre)
             let preDistToTarget = originDistance(pre, target)
-            // If the app didn't move away from its old position (or moved farther away), NEVER snap ChatDeck back!
             guard movedFromPre > 6.0, distToTarget < preDistToTarget else {
                 return false
             }
@@ -246,7 +243,10 @@ public final class WindowSyncController {
         workspaceFrame = rect
     }
 
-    public func noteProgrammaticOwnWindowFrames(sidebarActual: CGRect?, stageActual: CGRect?) {
+    public func noteProgrammaticOwnWindowFrames(
+        sidebarActual: CGRect?,
+        stageActual: CGRect?
+    ) {
         if let sidebarActual {
             lastProgrammaticSidebarFrame = sidebarActual
         }
@@ -261,7 +261,7 @@ public final class WindowSyncController {
 
     public func resetToIdle(observedAppFrame: CGRect? = nil) {
         mode = .idle
-        pendingAppDragAnchor = nil
+        settleDragProbe = nil
         isPointerDownInOwnWindow = false
         needsPersistAfterIdleMove = false
         if let observedAppFrame {
@@ -271,7 +271,8 @@ public final class WindowSyncController {
 
     // MARK: - Shell-Initiated Operations (Sidebar / Stage / Switch / Maximize / Reset)
 
-    /// Called on `mouseDown` inside ChatDeck's own windows or `windowWillStartLiveResize`.
+    /// Called strictly from `SidebarPanel.sendEvent(.leftMouseDown)`, `StageWindow.sendEvent(.leftMouseDown)`,
+    /// or `windowWillStartLiveResize`.
     public func beginOwnWindowInteraction(
         isLiveResize: Bool,
         isStageWindow: Bool = false,
@@ -279,7 +280,7 @@ public final class WindowSyncController {
         now: TimeInterval
     ) -> [WindowSyncAction] {
         isPointerDownInOwnWindow = true
-        pendingAppDragAnchor = nil
+        settleDragProbe = nil
         needsPersistAfterIdleMove = false
 
         var actions: [WindowSyncAction] = []
@@ -304,17 +305,26 @@ public final class WindowSyncController {
     public func handleSidebarFrameChanged(
         _ newSidebarFrame: CGRect,
         isResize: Bool,
-        isMouseDown: Bool,
         isInLiveResize: Bool,
         currentAppFrame: CGRect?,
         now: TimeInterval
     ) -> [WindowSyncAction] {
-        // Gate 1: Never allow sidebar callbacks to fight an active chat-app drag.
+        // Gate 1: Never allow sidebar callbacks to fight an active external chat-app drag.
         if case .followingApp = mode {
             return []
         }
 
-        // Gate 2: Reject deferred/async echoes of our own programmatic frame updates.
+        let ownWindowArmed = isInLiveResize || isPointerDownInOwnWindow
+
+        // Gate 2 (CRITICAL): Only genuine user interactions on ChatDeck's own sidebar (`SidebarPanel.sendEvent`
+        // or `windowWillStartLiveResize`) may ever move `workspaceFrame` or push coordinates to the active chat app!
+        // Any unarmed `windowDidMove` (whether mid-drag, right after drop, or >0.25s later after a macOS Space
+        // animation / menu-bar seam clamp) MUST be ignored unconditionally so it can NEVER yank an app window back!
+        guard ownWindowArmed else {
+            return []
+        }
+
+        // Gate 3: Reject deferred/async echoes of our own programmatic frame updates.
         if let prog = lastProgrammaticSidebarFrame,
            Self.frameDelta(newSidebarFrame, prog) <= config.echoTolerance {
             return []
@@ -329,17 +339,9 @@ public final class WindowSyncController {
             return []
         }
 
-        let userDriving = isMouseDown || isInLiveResize || isPointerDownInOwnWindow
-
-        // Gate 3: While settling a programmatic move/switch, unsolicited non-user windowDidMove notifications
-        // (e.g. display/Space adjustments) must not overwrite or restart the move.
-        if case .settlingShell = mode, !userDriving {
-            return []
-        }
-
-        // Valid sidebar move/resize!
+        // Valid user-armed sidebar move/resize!
         lastProgrammaticSidebarFrame = nil
-        pendingAppDragAnchor = nil
+        settleDragProbe = nil
         needsPersistAfterIdleMove = false
 
         let newHeight = max(config.minimumHeight, newSidebarFrame.height)
@@ -350,64 +352,56 @@ public final class WindowSyncController {
             height: newHeight
         )
 
-        if userDriving {
-            let gen: UInt64
-            if case .draggingShell(var drag) = mode, !drag.isStageWindow {
-                drag.lastShellMoveAt = now
-                drag.didResize = drag.didResize || isResize
-                mode = .draggingShell(drag)
-                gen = drag.generation
-            } else {
-                generation &+= 1
-                gen = generation
-                mode = .draggingShell(ShellDragState(
-                    generation: gen,
-                    preDragAppFrame: currentAppFrame ?? lastObservedAppFrame,
-                    lastShellMoveAt: now,
-                    didResize: isResize,
-                    isStageWindow: false
-                ))
-            }
-            return [
-                .hideStackedAppsIfNeeded,
-                .applyOwnWindows(
-                    workspaceFrame: workspaceFrame,
-                    sidebarFrame: sidebarFrame,
-                    contentFrame: contentFrame,
-                    updateSidebar: false,
-                    updateStage: true
-                ),
-                .pushActiveApp(
-                    generation: gen,
-                    contentFrame: contentFrame,
-                    setSize: isResize,
-                    fullSettle: false
-                )
-            ]
+        let gen: UInt64
+        if case .draggingShell(var drag) = mode, !drag.isStageWindow {
+            drag.lastShellMoveAt = now
+            drag.didResize = drag.didResize || isResize
+            mode = .draggingShell(drag)
+            gen = drag.generation
         } else {
-            // Non-interactive move while idle (e.g. external window manager moved ChatDeck sidebar).
-            return enterSettlingShell(
-                preMoveAppFrame: currentAppFrame ?? lastObservedAppFrame,
-                isAppSwitch: false,
-                awaitingWindowAttach: false,
-                updateSidebar: false,
-                updateStage: true,
-                initialPush: true,
-                now: now
-            )
+            generation &+= 1
+            gen = generation
+            mode = .draggingShell(ShellDragState(
+                generation: gen,
+                preDragAppFrame: currentAppFrame ?? lastObservedAppFrame,
+                lastShellMoveAt: now,
+                didResize: isResize,
+                isStageWindow: false
+            ))
         }
+        return [
+            .hideStackedAppsIfNeeded,
+            .applyOwnWindows(
+                workspaceFrame: workspaceFrame,
+                sidebarFrame: sidebarFrame,
+                contentFrame: contentFrame,
+                updateSidebar: false,
+                updateStage: true
+            ),
+            .pushActiveApp(
+                generation: gen,
+                contentFrame: contentFrame,
+                setSize: isResize,
+                fullSettle: false
+            )
+        ]
     }
 
     /// Called when `StageWindowController` receives `windowDidMove` or `windowDidResize`.
     public func handleStageFrameChanged(
         _ newStageFrame: CGRect,
-        isMouseDown: Bool,
         isInLiveResize: Bool,
         now: TimeInterval
     ) -> [WindowSyncAction] {
         if case .followingApp = mode {
             return []
         }
+
+        let ownWindowArmed = isInLiveResize || isPointerDownInOwnWindow
+        guard ownWindowArmed else {
+            return []
+        }
+
         if Self.frameDelta(newStageFrame, contentFrame) <= config.echoTolerance {
             return []
         }
@@ -416,13 +410,8 @@ public final class WindowSyncController {
             return []
         }
 
-        let userDriving = isMouseDown || isInLiveResize || isPointerDownInOwnWindow
-        if case .settlingShell = mode, !userDriving {
-            return []
-        }
-
         lastProgrammaticStageFrame = nil
-        pendingAppDragAnchor = nil
+        settleDragProbe = nil
         needsPersistAfterIdleMove = false
 
         let clampedW = max(config.minimumContentWidth, newStageFrame.width)
@@ -434,45 +423,31 @@ public final class WindowSyncController {
             height: clampedH
         )
 
-        if userDriving {
-            if case .draggingShell(var drag) = mode, drag.isStageWindow {
-                drag.lastShellMoveAt = now
-                mode = .draggingShell(drag)
-            } else {
-                generation &+= 1
-                mode = .draggingShell(ShellDragState(
-                    generation: generation,
-                    preDragAppFrame: nil,
-                    lastShellMoveAt: now,
-                    didResize: true,
-                    isStageWindow: true
-                ))
-            }
-            return [
-                .applyOwnWindows(
-                    workspaceFrame: workspaceFrame,
-                    sidebarFrame: sidebarFrame,
-                    contentFrame: contentFrame,
-                    updateSidebar: true,
-                    updateStage: false
-                )
-            ]
+        if case .draggingShell(var drag) = mode, drag.isStageWindow {
+            drag.lastShellMoveAt = now
+            mode = .draggingShell(drag)
         } else {
-            mode = .idle
-            return [
-                .applyOwnWindows(
-                    workspaceFrame: workspaceFrame,
-                    sidebarFrame: sidebarFrame,
-                    contentFrame: contentFrame,
-                    updateSidebar: true,
-                    updateStage: false
-                ),
-                .schedulePersistWorkspace(workspaceFrame: workspaceFrame, contentFrame: contentFrame)
-            ]
+            generation &+= 1
+            mode = .draggingShell(ShellDragState(
+                generation: generation,
+                preDragAppFrame: nil,
+                lastShellMoveAt: now,
+                didResize: true,
+                isStageWindow: true
+            ))
         }
+        return [
+            .applyOwnWindows(
+                workspaceFrame: workspaceFrame,
+                sidebarFrame: sidebarFrame,
+                contentFrame: contentFrame,
+                updateSidebar: true,
+                updateStage: false
+            )
+        ]
     }
 
-    /// Called when an own-window drag or live resize finishes (`mouseUp` or `windowDidEndLiveResize`).
+    /// Called when an own-window drag or live resize finishes (`sendEvent(.leftMouseUp)` or `windowDidEndLiveResize`).
     public func endOwnWindowInteraction(hasActiveNativeWindow: Bool, now: TimeInterval) -> [WindowSyncAction] {
         isPointerDownInOwnWindow = false
         guard case .draggingShell(let drag) = mode else {
@@ -498,7 +473,7 @@ public final class WindowSyncController {
     /// Marks the start of an async app switch/unhide so external ticks cannot touch `workspaceFrame`
     /// while the target app is unhiding or creating its window.
     public func beginPendingAppAttach(now: TimeInterval) -> [WindowSyncAction] {
-        pendingAppDragAnchor = nil
+        settleDragProbe = nil
         needsPersistAfterIdleMove = false
         generation &+= 1
         let gen = generation
@@ -532,7 +507,7 @@ public final class WindowSyncController {
         initialPush: Bool = true,
         now: TimeInterval
     ) -> [WindowSyncAction] {
-        pendingAppDragAnchor = nil
+        settleDragProbe = nil
         needsPersistAfterIdleMove = false
 
         var applyOwn = false
@@ -621,133 +596,7 @@ public final class WindowSyncController {
         return actions
     }
 
-    // MARK: - External Pointer Events (Chat App Drag / Resize)
-
-    /// Records a pointer-down outside ChatDeck's own windows.
-    /// Crucially, a mere click inside the chat app NEVER cancels `.settlingShell` — only an actual drag
-    /// that moves/resizes the chat app will transition to `.followingApp`.
-    public func handlePointerDownOutsideOwnWindows(
-        at mousePoint: CGPoint,
-        activeAppLiveFrame: CGRect?,
-        isActiveAppResizable: Bool,
-        now: TimeInterval
-    ) {
-        isPointerDownInOwnWindow = false
-        guard isActiveAppResizable, let appFrame = activeAppLiveFrame else {
-            pendingAppDragAnchor = nil
-            return
-        }
-
-        let hitRect = appFrame.insetBy(dx: -24, dy: -24)
-        if hitRect.contains(mousePoint) {
-            pendingAppDragAnchor = PendingAppDragAnchor(
-                startMouse: mousePoint,
-                startAppFrame: appFrame,
-                startedAt: now
-            )
-        } else {
-            pendingAppDragAnchor = nil
-        }
-    }
-
-    public func handlePointerDraggedOutsideOwnWindows(
-        at mousePoint: CGPoint,
-        activeAppLiveFrame: CGRect?,
-        isActiveAppResizable: Bool,
-        now: TimeInterval
-    ) -> [WindowSyncAction] {
-        guard !isPointerDownInOwnWindow else { return [] }
-        if case .draggingShell = mode { return [] }
-        guard isActiveAppResizable, let liveFrame = activeAppLiveFrame else { return [] }
-
-        switch mode {
-        case .followingApp:
-            return stepFollowingApp(mousePoint: mousePoint, liveFrame: liveFrame)
-
-        case .settlingShell(let settle):
-            // Only interrupt an active settle if the user clicked on the chat app, dragged past threshold,
-            // AND the chat app actually moved in lockstep with the cursor (or resized)!
-            guard !settle.awaitingWindowAttach, let anchor = pendingAppDragAnchor else {
-                return []
-            }
-            let mouseDX = mousePoint.x - anchor.startMouse.x
-            let mouseDY = mousePoint.y - anchor.startMouse.y
-            let mouseDist = hypot(mouseDX, mouseDY)
-            guard mouseDist >= config.interruptSettleDragThreshold else { return [] }
-
-            let resized = abs(liveFrame.width - anchor.startAppFrame.width) > 1.0
-                || abs(liveFrame.height - anchor.startAppFrame.height) > 1.0
-            let winDX = liveFrame.origin.x - anchor.startAppFrame.origin.x
-            let winDY = liveFrame.origin.y - anchor.startAppFrame.origin.y
-            let tracksCursor = (abs(winDX) > 1.0 || abs(winDY) > 1.0)
-                && abs(winDX - mouseDX) < 12.0
-                && abs(winDY - mouseDY) < 12.0
-
-            guard resized || tracksCursor else { return [] }
-
-            return promoteToFollowingApp(
-                startMouse: anchor.startMouse,
-                startAppFrame: anchor.startAppFrame,
-                currentMouse: mousePoint,
-                liveFrame: liveFrame,
-                cancelPushes: true
-            )
-
-        case .idle:
-            if let anchor = pendingAppDragAnchor {
-                if Self.frameDelta(liveFrame, anchor.startAppFrame) >= config.movementEpsilon {
-                    return promoteToFollowingApp(
-                        startMouse: anchor.startMouse,
-                        startAppFrame: anchor.startAppFrame,
-                        currentMouse: mousePoint,
-                        liveFrame: liveFrame,
-                        cancelPushes: false
-                    )
-                }
-                return []
-            }
-
-            // Fallback for 3-finger trackpad drags that start without a mouseDown:
-            // requires cursor near the active chat app AND actual window movement from baseline.
-            if let baseline = lastObservedAppFrame,
-               liveFrame.insetBy(dx: -24, dy: -24).contains(mousePoint),
-               Self.frameDelta(liveFrame, baseline) >= config.movementEpsilon {
-                return promoteToFollowingApp(
-                    startMouse: mousePoint,
-                    startAppFrame: baseline,
-                    currentMouse: mousePoint,
-                    liveFrame: liveFrame,
-                    cancelPushes: false
-                )
-            }
-            return []
-
-        case .draggingShell:
-            return []
-        }
-    }
-
-    public func handlePointerUp(
-        activeAppLiveFrame: CGRect?,
-        hasActiveNativeWindow: Bool,
-        now: TimeInterval
-    ) -> [WindowSyncAction] {
-        isPointerDownInOwnWindow = false
-        pendingAppDragAnchor = nil
-
-        switch mode {
-        case .draggingShell:
-            return endOwnWindowInteraction(hasActiveNativeWindow: hasActiveNativeWindow, now: now)
-
-        case .followingApp(let follow):
-            return finishFollowingApp(follow: follow, liveFrame: activeAppLiveFrame)
-
-        case .settlingShell, .idle:
-            return []
-        }
-    }
-
-    // MARK: - VSYNC Tick & AXObserver
+    // MARK: - Single Hardware VSYNC Engine (120Hz/144Hz)
 
     public func tickVSync(
         now: TimeInterval,
@@ -763,9 +612,7 @@ public final class WindowSyncController {
         switch mode {
         case .draggingShell(let drag):
             // Never read or follow external app while dragging own window!
-            // Fallback end-of-drag detection if AppKit's private window-drag loop swallowed leftMouseUp:
-            // `isMouseDown` comes directly from live hardware `NSEvent.pressedMouseButtons`, so when it is
-            // false and the sidebar has stopped moving, the drag has definitively ended.
+            // Fallback end-of-drag detection if AppKit's private window-drag loop swallowed leftMouseUp.
             if !isMouseDown && !isOwnWindowInLiveResize
                 && (now - drag.lastShellMoveAt) >= config.shellDragEndFallbackDelay {
                 return endOwnWindowInteraction(hasActiveNativeWindow: hasActiveNativeWindow, now: now)
@@ -773,6 +620,9 @@ public final class WindowSyncController {
             return []
 
         case .settlingShell(var settle):
+            if isPointerDownInOwnWindow && !isMouseDown && !isOwnWindowInLiveResize {
+                isPointerDownInOwnWindow = false
+            }
             if settle.awaitingWindowAttach {
                 if now >= settle.deadline {
                     mode = .idle
@@ -780,7 +630,45 @@ public final class WindowSyncController {
                 return []
             }
 
-            // Non-resizable dialog (e.g. QR login): wait for push idle + min hold, then release cleanly.
+            // Allow a genuine user drag of the active chat app to interrupt `.settlingShell` cleanly
+            // WITHOUT breaking simple clicks inside the chat app to type!
+            if isActiveAppResizable, let liveFrame = activeAppLiveFrame,
+               isMouseDown && !isPointerDownInOwnWindow && !isOwnWindowInLiveResize {
+                if let probe = settleDragProbe {
+                    let mouseDX = currentMouseLocation.x - probe.startMouse.x
+                    let mouseDY = currentMouseLocation.y - probe.startMouse.y
+                    let mouseDist = hypot(mouseDX, mouseDY)
+                    if mouseDist >= config.interruptSettleDragThreshold {
+                        let resized = abs(liveFrame.width - probe.startAppFrame.width) > 1.0
+                            || abs(liveFrame.height - probe.startAppFrame.height) > 1.0
+                        let winDX = liveFrame.origin.x - probe.startAppFrame.origin.x
+                        let winDY = liveFrame.origin.y - probe.startAppFrame.origin.y
+                        let winDist = hypot(winDX, winDY)
+                        // Interrupt as soon as the window genuinely moves with the cursor (even during fast flicks
+                        // or across monitor seams where WindowServer lags cursor by >14pt!).
+                        let movingWithCursor = winDist >= 3.0 && (winDX * mouseDX + winDY * mouseDY) > 0
+                        if resized || movingWithCursor {
+                            settleDragProbe = nil
+                            return promoteToFollowingApp(
+                                startMouse: probe.startMouse,
+                                startAppFrame: probe.startAppFrame,
+                                currentMouse: currentMouseLocation,
+                                liveFrame: liveFrame,
+                                cancelPushes: true,
+                                applyInitialFrame: true
+                            )
+                        }
+                    }
+                } else if liveFrame.insetBy(dx: -24, dy: -24).contains(currentMouseLocation) {
+                    settleDragProbe = SettleExternalDragProbe(
+                        startMouse: currentMouseLocation,
+                        startAppFrame: liveFrame
+                    )
+                }
+            } else {
+                settleDragProbe = nil
+            }
+
             if !isActiveAppResizable {
                 if isAXPusherIdle && now >= settle.minimumHoldUntil {
                     lastObservedAppFrame = activeAppLiveFrame
@@ -794,7 +682,6 @@ public final class WindowSyncController {
                 return []
             }
 
-            // Wait patiently while background AXFramePusher is still executing IPC!
             if !isAXPusherIdle {
                 if now >= settle.deadline + config.axBusyHardTimeoutExtension {
                     lastObservedAppFrame = activeAppLiveFrame
@@ -812,7 +699,6 @@ public final class WindowSyncController {
                 return []
             }
 
-            // Track whether target app frame is still changing or has come to rest.
             if let prevSample = settle.lastSampledAppFrame {
                 if Self.frameDelta(liveFrame, prevSample) > config.movementEpsilon {
                     settle.lastSampledAppFrame = liveFrame
@@ -834,22 +720,29 @@ public final class WindowSyncController {
                    let conv = settle.convergedSince,
                    (now - conv) >= settle.stableHoldDuration {
                     lastObservedAppFrame = liveFrame
+                    settleDragProbe = nil
                     mode = .idle
                     return [.schedulePersistWorkspace(workspaceFrame: workspaceFrame, contentFrame: contentFrame)]
                 }
                 return []
             }
 
-            // Not yet converged (or app bounced away during stability hold — reset convergedSince!).
             settle.convergedSince = nil
 
             if now < settle.deadline {
                 var actions: [WindowSyncAction] = []
-                if (now - settle.lastPushAt) >= config.settleRetryInterval
+                // Never fire a settle retry push while the user is actively holding/dragging the chat app window!
+                let userActivelyDraggingApp = (settleDragProbe != nil) && isMouseDown
+                    && !isPointerDownInOwnWindow && !isOwnWindowInLiveResize
+                    && {
+                        guard let probe = settleDragProbe else { return false }
+                        return hypot(currentMouseLocation.x - probe.startMouse.x, currentMouseLocation.y - probe.startMouse.y) >= config.interruptSettleDragThreshold
+                    }()
+                if !userActivelyDraggingApp
+                    && (now - settle.lastPushAt) >= config.settleRetryInterval
                     && settle.retryCount < config.maxSettleRetries {
                     settle.retryCount += 1
                     settle.lastPushAt = now
-                    // On retry #2, if the app hasn't moved at all from preMoveAppFrame, refresh AX handle in case it went stale.
                     if settle.retryCount == 2,
                        let pre = settle.preMoveAppFrame,
                        Self.frameDelta(liveFrame, pre) <= 2.0 {
@@ -880,6 +773,7 @@ public final class WindowSyncController {
             )
 
             lastObservedAppFrame = liveFrame
+            settleDragProbe = nil
             mode = .idle
 
             if shouldAdopt, let proposed = workspaceFrameFromAppFrame(liveFrame) {
@@ -895,11 +789,13 @@ public final class WindowSyncController {
                     .schedulePersistWorkspace(workspaceFrame: workspaceFrame, contentFrame: contentFrame)
                 ]
             } else {
-                // Keep user's workspaceFrame untouched and baseline lastObservedAppFrame so idle won't snap back!
                 return [.schedulePersistWorkspace(workspaceFrame: workspaceFrame, contentFrame: contentFrame)]
             }
 
         case .followingApp(let follow):
+            if isPointerDownInOwnWindow && !isMouseDown && !isOwnWindowInLiveResize {
+                isPointerDownInOwnWindow = false
+            }
             if !isMouseDown {
                 return finishFollowingApp(follow: follow, liveFrame: activeAppLiveFrame)
             }
@@ -912,25 +808,34 @@ public final class WindowSyncController {
             }
             guard isActiveAppResizable, let liveFrame = activeAppLiveFrame else { return [] }
 
-            // Check if a pending pointer-down on the active app has turned into an actual move/resize.
-            if isMouseDown, let anchor = pendingAppDragAnchor,
-               Self.frameDelta(liveFrame, anchor.startAppFrame) >= config.movementEpsilon {
-                return promoteToFollowingApp(
-                    startMouse: anchor.startMouse,
-                    startAppFrame: anchor.startAppFrame,
-                    currentMouse: currentMouseLocation,
-                    liveFrame: liveFrame,
-                    cancelPushes: false
-                )
-            }
-
             guard let baseline = lastObservedAppFrame else {
                 lastObservedAppFrame = liveFrame
                 return []
             }
 
-            // Only follow when the external app ACTUALLY MOVED OR RESIZED relative to its baseline!
-            if Self.frameDelta(liveFrame, baseline) >= config.movementEpsilon {
+            let movedFromBaseline = Self.frameDelta(liveFrame, baseline)
+            if movedFromBaseline >= config.movementEpsilon {
+                // If an app is stranded on an old screen after a failed cross-display push, ignore tiny
+                // layout jiggles (< 15pt) so a 1px relayout never teleports ChatDeck back to the old screen.
+                if !isActiveAppOnTargetDisplay && !isMouseDown && Self.originDistance(liveFrame, baseline) < 15.0 {
+                    lastObservedAppFrame = liveFrame
+                    return []
+                }
+
+                // Hardware mouse button is held OUTSIDE ChatDeck's own windows and the active chat app moved/resized:
+                // promote immediately into `.followingApp` so any WindowServer sidebar clamping at display seams is
+                // 100% locked out for the entire drag!
+                if isMouseDown && !isPointerDownInOwnWindow && !isOwnWindowInLiveResize {
+                    return promoteToFollowingApp(
+                        startMouse: currentMouseLocation,
+                        startAppFrame: liveFrame,
+                        currentMouse: currentMouseLocation,
+                        liveFrame: liveFrame,
+                        cancelPushes: false,
+                        applyInitialFrame: true
+                    )
+                }
+
                 return applyIdleExternalAppMove(liveFrame: liveFrame, now: now)
             }
 
@@ -944,14 +849,19 @@ public final class WindowSyncController {
     }
 
     /// Called by `AXObserver` on `kAXMovedNotification` / `kAXResizedNotification`.
-    /// Silenced in `.draggingShell`, `.settlingShell`, and `.followingApp` so it NEVER fights shell moves
-    /// or predictive cursor-locked drags.
+    /// Silenced in `.draggingShell`, `.settlingShell`, `.followingApp`, AND whenever the hardware mouse button
+    /// is currently held down outside own windows (so 120Hz `tickVSync` owns `.idle -> .followingApp` promotion!).
     public func handleAXExternalAppMoved(
         liveFrame: CGRect?,
         isActiveAppResizable: Bool,
+        isMouseDown: Bool = false,
+        isOwnWindowInLiveResize: Bool = false,
         now: TimeInterval
     ) -> [WindowSyncAction] {
         guard case .idle = mode, isActiveAppResizable, let liveFrame else { return [] }
+        if isMouseDown && !isPointerDownInOwnWindow && !isOwnWindowInLiveResize {
+            return []
+        }
         guard let baseline = lastObservedAppFrame else {
             lastObservedAppFrame = liveFrame
             return []
@@ -967,18 +877,40 @@ public final class WindowSyncController {
         startAppFrame: CGRect,
         currentMouse: CGPoint,
         liveFrame: CGRect,
-        cancelPushes: Bool
+        cancelPushes: Bool,
+        applyInitialFrame: Bool = false
     ) -> [WindowSyncAction] {
         generation &+= 1
         needsPersistAfterIdleMove = false
-        mode = .followingApp(AppFollowState(
+        var follow = AppFollowState(
             generation: generation,
             dragStartMouse: startMouse,
             dragStartAppFrame: startAppFrame,
             lockedGrabOffset: nil,
             didMove: false
-        ))
+        )
+
         var actions: [WindowSyncAction] = cancelPushes ? [.cancelAppPushes] : []
+        if applyInitialFrame {
+            lastObservedAppFrame = liveFrame
+            if let proposed = workspaceFrameFromAppFrame(liveFrame),
+               Self.frameDelta(proposed, workspaceFrame) >= 0.25 {
+                workspaceFrame = proposed
+                follow.didMove = true
+                actions.append(.hideStackedAppsIfNeeded)
+                actions.append(.applyOwnWindows(
+                    workspaceFrame: workspaceFrame,
+                    sidebarFrame: sidebarFrame,
+                    contentFrame: contentFrame,
+                    updateSidebar: true,
+                    updateStage: true
+                ))
+            }
+            mode = .followingApp(follow)
+            return actions
+        }
+
+        mode = .followingApp(follow)
         actions.append(contentsOf: stepFollowingApp(mousePoint: currentMouse, liveFrame: liveFrame))
         return actions
     }
@@ -999,7 +931,7 @@ public final class WindowSyncController {
             || resizedW > config.movementEpsilon
             || resizedH > config.movementEpsilon
 
-        guard didChange else { return [] }
+        guard didChange || follow.didMove else { return [] }
 
         var actions: [WindowSyncAction] = [.hideStackedAppsIfNeeded]
         let targetAppFrame: CGRect
@@ -1055,6 +987,7 @@ public final class WindowSyncController {
         mode = .idle
         var actions: [WindowSyncAction] = []
 
+        var emittedOwnWindows = false
         if let liveFrame,
            liveFrame.width >= config.minimumObservedAppWidth,
            liveFrame.height >= config.minimumObservedAppHeight {
@@ -1069,10 +1002,22 @@ public final class WindowSyncController {
                     updateSidebar: true,
                     updateStage: true
                 ))
+                emittedOwnWindows = true
             }
         }
 
         if follow.didMove {
+            if !emittedOwnWindows {
+                // Re-apply own windows once on drop so any transient WindowServer seam clamp on
+                // SidebarPanel during a cross-monitor drag snaps cleanly onto the final display.
+                actions.append(.applyOwnWindows(
+                    workspaceFrame: workspaceFrame,
+                    sidebarFrame: sidebarFrame,
+                    contentFrame: contentFrame,
+                    updateSidebar: true,
+                    updateStage: true
+                ))
+            }
             actions.append(.schedulePersistWorkspace(workspaceFrame: workspaceFrame, contentFrame: contentFrame))
         }
         return actions

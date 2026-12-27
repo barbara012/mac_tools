@@ -35,6 +35,10 @@ final class HotkeyManager {
 
     func stop() {
         unregisterCarbonHotKey()
+        if let handlerRef = carbonEventHandlerRef {
+            RemoveEventHandler(handlerRef)
+            carbonEventHandlerRef = nil
+        }
         removeEventTap()
     }
 

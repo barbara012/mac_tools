@@ -245,12 +245,106 @@ enum AccessibilityHelper {
         isAttributeSettable(window, kAXSizeAttribute)
     }
 
+    /// Returns the front-to-back WindowServer Z-order index (0 = frontmost) for an on-screen window,
+    /// or `nil` if the window is not currently on screen.
+    static func windowZOrderIndex(windowID: CGWindowID) -> Int? {
+        guard windowID != 0,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        for (idx, info) in list.enumerated() {
+            if (info[kCGWindowNumber as String] as? UInt32) == windowID {
+                return idx
+            }
+        }
+        return nil
+    }
+
     static func windows(for pid: pid_t) -> [AXUIElement] {
         let appElement = AXUIElementCreateApplication(pid)
         guard let raw = copyAttribute(appElement, kAXWindowsAttribute) as? [AXUIElement] else {
             return []
         }
         return raw
+    }
+
+    /// Ultra-fast single-IPC lookup for the main window right after an app wakes from `hide()` (notably Qt WeChat 4.x).
+    /// When `expectedWindowID` is known (e.g. WeChat's stable `CGWindowID`), matches directly via
+    /// `kAXFocusedWindowAttribute` / `kAXMainWindowAttribute` / `_AXUIElementGetWindow` without enumerating
+    /// window metadata attributes across every auxiliary window.
+    static func fastActiveMainWindow(
+        for runningApp: NSRunningApplication,
+        expectedWindowID: CGWindowID?,
+        cachedWindow: AXUIElement?,
+        preferredFrame: CGRect?
+    ) -> (window: AXUIElement, windowID: CGWindowID?)? {
+        let pid = runningApp.processIdentifier
+        let appElement = AXUIElementCreateApplication(pid)
+
+        func rawWindowID(_ el: AXUIElement) -> CGWindowID? {
+            var wid: CGWindowID = 0
+            guard _AXUIElementGetWindow(el, &wid) == .success, wid != 0 else { return nil }
+            return wid
+        }
+
+        if let expectedWID = expectedWindowID {
+            for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+                if let candidate = copyAttribute(appElement, attr),
+                   CFGetTypeID(candidate) == AXUIElementGetTypeID() {
+                    let el = candidate as! AXUIElement
+                    if rawWindowID(el) == expectedWID {
+                        return (el, expectedWID)
+                    }
+                }
+            }
+            let allWindows = windows(for: pid)
+            for win in allWindows {
+                if rawWindowID(win) == expectedWID {
+                    return (win, expectedWID)
+                }
+            }
+            if allWindows.isEmpty {
+                return nil
+            }
+            if let found = findMainWindow(for: runningApp, cachedWindow: cachedWindow, preferredFrame: preferredFrame) {
+                return (found, cgWindowID(for: found, pid: pid))
+            }
+            return nil
+        }
+
+        if let found = findMainWindow(for: runningApp, cachedWindow: cachedWindow, preferredFrame: preferredFrame) {
+            return (found, cgWindowID(for: found, pid: pid))
+        }
+        return nil
+    }
+
+    /// Position-first immediate snap using known WindowServer bounds (`curCocoaFrame`) to avoid redundant
+    /// `AXPosition`/`AXSize` read IPCs when racing an unhiding window off its stale coordinates.
+    @discardableResult
+    static func fastPositionFirstSnap(
+        _ window: AXUIElement,
+        cocoaRect: CGRect,
+        curCocoaFrame: CGRect?,
+        isCrossDisplay: Bool
+    ) -> Bool {
+        let axRect = cocoaToAX(cocoaRect)
+        let sameSize: Bool = curCocoaFrame.map {
+            abs($0.width - cocoaRect.width) <= 1.0 && abs($0.height - cocoaRect.height) <= 1.0
+        } ?? false
+
+        if !isCrossDisplay && sameSize {
+            return setWindowPosition(window, axPoint: axRect.origin)
+        }
+
+        // Move OFF the old coordinates on IPC #1 immediately, then enforce size (and re-assert cross-display alignment).
+        let posOk = setWindowPosition(window, axPoint: axRect.origin)
+        let sizeOk = setWindowSize(window, size: axRect.size)
+        if isCrossDisplay {
+            let posOk2 = setWindowPosition(window, axPoint: axRect.origin)
+            let sizeOk2 = setWindowSize(window, size: axRect.size)
+            return posOk || sizeOk || posOk2 || sizeOk2
+        }
+        return posOk || sizeOk
     }
 
     // MARK: - Smart Main Window Selection

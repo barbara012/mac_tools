@@ -126,19 +126,19 @@ private final class AXFramePusher: @unchecked Sendable {
                 case .positionThenSize:
                     if !isCancelled(work.cancelEpoch) {
                         _ = AccessibilityHelper.setWindowPosition(work.window, axPoint: axRect.origin)
-                    }
-                    if !isCancelled(work.cancelEpoch) {
-                        _ = AccessibilityHelper.setWindowSize(work.window, size: axRect.size)
+                        if !isCancelled(work.cancelEpoch) {
+                            _ = AccessibilityHelper.setWindowSize(work.window, size: axRect.size)
+                        }
                     }
                 case .sizePositionSize:
                     if !isCancelled(work.cancelEpoch) {
                         _ = AccessibilityHelper.setWindowSize(work.window, size: axRect.size)
-                    }
-                    if !isCancelled(work.cancelEpoch) {
-                        _ = AccessibilityHelper.setWindowPosition(work.window, axPoint: axRect.origin)
-                    }
-                    if !isCancelled(work.cancelEpoch) {
-                        _ = AccessibilityHelper.setWindowSize(work.window, size: axRect.size)
+                        if !isCancelled(work.cancelEpoch) {
+                            _ = AccessibilityHelper.setWindowPosition(work.window, axPoint: axRect.origin)
+                        }
+                        if !isCancelled(work.cancelEpoch) {
+                            _ = AccessibilityHelper.setWindowSize(work.window, size: axRect.size)
+                        }
                     }
                 }
             } else {
@@ -243,8 +243,11 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     private var saveFrameWorkItem: DispatchWorkItem?
     private var launchPollTask: Task<Void, Never>?
 
-    /// Cached main window AXUIElement per PID to avoid hijacking image previews / Mini Programs / popups.
+    /// Cached main window AXUIElement, WindowServer CGWindowID, and resizability per PID
+    /// to avoid hijacking popups and enable single-IPC fast snaps when waking hidden Qt apps.
     private var cachedMainWindows: [pid_t: AXElementBox] = [:]
+    private var cachedMainWindowIDs: [pid_t: CGWindowID] = [:]
+    private var cachedMainWindowResizable: [pid_t: Bool] = [:]
 
     /// Active AXObserver watching the currently selected chat app.
     private var axObserver: AXObserver?
@@ -252,29 +255,24 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     private var observedWindow: AXUIElement?
     private var observedWindowID: CGWindowID?
     private var observedWindowResizable: Bool = true
-
-    /// Mouse tracking: passive CGEventTap (primary) + local monitor (own window) + global monitor (fallback only).
-    private var globalMouseMonitor: Any?
-    private var localMouseMonitor: Any?
-    private var mouseEventTap: CFMachPort?
-    private var mouseEventTapSource: CFRunLoopSource?
-    private var isMouseEventTapActive: Bool = false
     private var didHideOthersForCurrentMove = false
 
     private let axPusher = AXFramePusher()
-    private let preSyncQueue = DispatchQueue(label: "com.chatdeck.preSyncHidden", qos: .utility)
+    private let preSyncQueue = DispatchQueue(label: "com.chatdeck.preSyncHidden", qos: .userInteractive)
     private let preSyncGen = AtomicGeneration()
     private var selectionEpoch: Int = 0
     private var inFlightUnhides: Set<String> = []
     private var cancelledUnhides: [String: Date] = [:]
-    /// Apps known to wake/pop out if poked while hidden unless proven safe during a user-initiated switch.
-    private var disallowedHiddenPreSyncBundles: Set<String> = ["com.tencent.xinWeChat"]
-    private var confirmedSilentHiddenSyncBundles: Set<String> = []
+    /// Apps whose Accessibility window handle breaks (`-25202`) on `NSRunningApplication.hide()`
+    /// (notably Qt 6 WeChat 4.x). Instead of `hide()` during drags, they are parked in a 1pt screen corner
+    /// so their AX handle stays alive and can slide silently behind the active window once the drag settles.
+    private let cornerParkBundles: Set<String> = ["com.tencent.xinWeChat"]
     private var lastAppliedSettingsSnapshot: AppSettings = SettingsStore.shared.settings
 
     /// Single hardware VSYNC displayLink (60Hz/120Hz/144Hz) running ~10µs `CGSGetWindowBounds`
     /// to drive `.settlingShell` convergence and silky `.followingApp` / `.idle` tracking.
     private var vsyncDisplayLink: CADisplayLink?
+    private var pendingDisplayLinkRebind = false
 
     private var permissionTimer: Timer?
     private var trackingTimer: Timer?
@@ -319,7 +317,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         refreshRunningApps()
         observeWorkspaceNotifications()
         observeSettingsChanges()
-        installMouseTrackingMonitors()
         startPermissionWatcher()
         startIdleWatchdog()
         installVSyncDisplayLink()
@@ -365,7 +362,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         permissionTimer?.invalidate()
         trackingTimer?.invalidate()
         removeVSyncDisplayLink()
-        removeMouseTrackingMonitors()
         launchPollTask?.cancel()
         axPusher.cancelAll()
         detachAXObserver()
@@ -379,9 +375,11 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         workspaceObservers.removeAll()
     }
 
-    /// Ensures the currently selected app is left visible when quitting ChatDeck so no chat app is stranded hidden.
+    /// Ensures no chat app is stranded hidden or corner-parked when quitting ChatDeck.
     func prepareForTermination() {
+        preSyncGen.bump()
         stop()
+        restoreCornerParkedAppsIfNeeded(to: contentFrame)
         if let app = selectedApp?.runningApplication(), app.isHidden {
             app.unhide()
         }
@@ -417,6 +415,11 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             self.didHideOthersForCurrentMove = false
             // Only pre-sync hidden apps once workspace is cleanly idle (never mid-drag or mid-settle)
             if case .idle = self.syncController.mode {
+                let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                let selfBundle = Bundle.main.bundleIdentifier ?? "com.chatdeck.app"
+                if frontBundle == selfBundle || (frontBundle != nil && frontBundle == self.selectedApp?.bundleIdentifier) {
+                    self.sidebarController?.orderBesideActiveApp()
+                }
                 self.preSyncHiddenManagedApps(to: targetContent)
             }
         }
@@ -424,30 +427,149 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: item)
     }
 
-    /// Silently moves currently hidden managed apps that expose their AX window while hidden
-    /// (e.g. Telegram, QQ, WeCom, Doubao, Mail) to `targetContent` on a serial queue.
-    /// Automatically skips apps that withdraw AX windows when hidden (e.g. Qt WeChat 4.x) and aborts
-    /// immediately if the user starts switching tabs or dragging again.
+    private func clearCachedWindow(for pid: pid_t) {
+        cachedMainWindows.removeValue(forKey: pid)
+        cachedMainWindowIDs.removeValue(forKey: pid)
+        cachedMainWindowResizable.removeValue(forKey: pid)
+    }
+
+    private nonisolated static func resolveLiveMainWindow(
+        for running: NSRunningApplication,
+        cached: AXUIElement?,
+        preferredFrame: CGRect?
+    ) -> (window: AXUIElement, refreshed: Bool)? {
+        if let cached, AccessibilityHelper.windowPosition(cached) != nil {
+            return (cached, false)
+        }
+        guard let found = AccessibilityHelper.findMainWindow(
+            for: running,
+            cachedWindow: nil,
+            preferredFrame: preferredFrame
+        ) else {
+            return nil
+        }
+        return (found, true)
+    }
+
+    /// Silently aligns inactive managed apps to `targetContent` once a drag/move settles:
+    /// - Standard apps (`Telegram`, `QQ`, `WeCom`, `Doubao`, `Mail`): updated while `isHidden == true`.
+    /// - Corner-parked Qt apps (`WeChat`): silently moved from the 1pt corner straight behind the opaque
+    ///   active native chat window (with strict size-occlusion and WindowServer Z-order verification) so the
+    ///   next click on WeChat raises it in-place with zero flash and zero delay.
     private func preSyncHiddenManagedApps(to targetContent: CGRect) {
         guard hasAccessibilityPermission else { return }
         let activeBundle = selectedApp?.bundleIdentifier
-        var targets: [(running: NSRunningApplication, cached: AXElementBox?)] = []
+        var hiddenTargets: [(running: NSRunningApplication, cached: AXElementBox?)] = []
+        var cornerParkTargets: [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)] = []
 
         for app in SettingsStore.shared.apps {
             guard app.bundleIdentifier != activeBundle, !app.isDetached else { continue }
-            if disallowedHiddenPreSyncBundles.contains(app.bundleIdentifier)
-                && !confirmedSilentHiddenSyncBundles.contains(app.bundleIdentifier) {
+            guard let running = app.runningApplication(), !running.isTerminated else { continue }
+            let pid = running.processIdentifier
+
+            if cornerParkBundles.contains(app.bundleIdentifier) {
+                if !running.isHidden {
+                    cornerParkTargets.append((running, cachedMainWindows[pid], cachedMainWindowIDs[pid]))
+                }
                 continue
             }
-            guard let running = app.runningApplication(), running.isHidden else { continue }
-            targets.append((running, cachedMainWindows[running.processIdentifier]))
+
+            if running.isHidden {
+                hiddenTargets.append((running, cachedMainWindows[pid]))
+            }
         }
-        guard !targets.isEmpty else { return }
+        guard !hiddenTargets.isEmpty || !cornerParkTargets.isEmpty else { return }
+
+        let canRestBehindActive = (stageState == .hidden && observedWindow != nil && observedWindowID != nil && selectedApp?.isDetached != true)
+        let activeWindowBox = canRestBehindActive ? observedWindow.map(AXElementBox.init) : nil
+        let activeWID = canRestBehindActive ? observedWindowID : nil
+        let screenFrames = NSScreen.screens.map(\.frame)
 
         let gen = preSyncGen.bump()
         let gate = preSyncGen
-        preSyncQueue.async {
-            for entry in targets {
+        preSyncQueue.async { [weak self] in
+            // 1. Silently move corner-parked apps (Qt WeChat) directly behind the opaque active chat window.
+            if let activeWindowBox, let activeWID {
+                for entry in cornerParkTargets {
+                    guard gate.current == gen else { return }
+                    guard !entry.running.isHidden, !entry.running.isTerminated, !entry.running.isActive else { continue }
+                    guard let activeLive = AccessibilityHelper.liveWindowCocoaFrame(windowID: activeWID),
+                          WindowParkPlanner.canSafelyRestBehindActiveWindow(
+                              parkedSize: targetContent.size,
+                              activeWindowFrame: activeLive,
+                              targetContentFrame: targetContent
+                          ) else {
+                        continue
+                    }
+
+                    let pid = entry.running.processIdentifier
+                    guard let resolved = Self.resolveLiveMainWindow(
+                        for: entry.running,
+                        cached: entry.cached?.element,
+                        preferredFrame: targetContent
+                    ) else {
+                        continue
+                    }
+                    let win = resolved.window
+                    guard AccessibilityHelper.isWindowResizable(win) else { continue }
+
+                    let wid = (resolved.refreshed ? nil : entry.wid) ?? AccessibilityHelper.cgWindowID(for: win, pid: pid)
+                    if resolved.refreshed {
+                        let box = AXElementBox(win)
+                        Task { @MainActor [weak self] in
+                            self?.cachedMainWindows[pid] = box
+                            if let wid { self?.cachedMainWindowIDs[pid] = wid }
+                            self?.cachedMainWindowResizable[pid] = true
+                        }
+                    }
+                    let cur = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
+                        ?? AccessibilityHelper.windowCocoaFrame(win)
+                    if let cur, WindowSyncController.frameDelta(cur, targetContent) <= 1.5 {
+                        continue
+                    }
+
+                    guard gate.current == gen, !entry.running.isHidden, !entry.running.isActive else { return }
+                    AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: targetContent, setSize: true, isCrossDisplay: true)
+
+                    usleep(25_000)
+                    guard gate.current == gen else { return }
+
+                    var after = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
+                        ?? AccessibilityHelper.windowCocoaFrame(win)
+                    if let afterVal = after, WindowSyncController.frameDelta(afterVal, targetContent) > 2.0 {
+                        AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: targetContent, setSize: true, isCrossDisplay: true)
+                        usleep(25_000)
+                        guard gate.current == gen else { return }
+                        after = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
+                            ?? AccessibilityHelper.windowCocoaFrame(win)
+                    }
+
+                    // Safety Check 1: If the background app enforced a larger min-size that would peek out
+                    // around the active chat window, return it to the 1pt corner until selected.
+                    if let after,
+                       let latestActive = AccessibilityHelper.liveWindowCocoaFrame(windowID: activeWID),
+                       (after.width > latestActive.width + 2.0 || after.height > latestActive.height + 2.0),
+                       let parkOrigin = WindowParkPlanner.parkOrigin(forWindowSize: after.size, screens: screenFrames) {
+                        let parkRect = CGRect(origin: parkOrigin, size: after.size)
+                        AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: parkRect, setSize: false, isCrossDisplay: false)
+                        continue
+                    }
+
+                    // Safety Check 2: Verify the active chat window remains strictly in front in WindowServer Z-order.
+                    if let wid,
+                       let bgZ = AccessibilityHelper.windowZOrderIndex(windowID: wid),
+                       let activeZ = AccessibilityHelper.windowZOrderIndex(windowID: activeWID),
+                       bgZ < activeZ {
+                        AccessibilityHelper.raiseWindow(activeWindowBox.element)
+                        Task { @MainActor [weak self] in
+                            self?.sidebarController?.orderBesideActiveApp()
+                        }
+                    }
+                }
+            }
+
+            // 2. Silently align truly hidden apps (Telegram, QQ, WeCom, Doubao, Mail).
+            for entry in hiddenTargets {
                 guard gate.current == gen else { return }
                 guard entry.running.isHidden, !entry.running.isTerminated else { continue }
                 let pid = entry.running.processIdentifier
@@ -483,6 +605,41 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
     }
 
+    /// Synchronously drains any in-flight `preSyncQueue` park/preSync work and restores any corner-parked
+    /// app back to `targetContent` (used before quitting, detaching, or hiding the entire workspace).
+    private func restoreCornerParkedAppsIfNeeded(to targetContent: CGRect, onlyBundleID: String? = nil) {
+        guard hasAccessibilityPermission else { return }
+        preSyncGen.bump()
+        preSyncQueue.sync {}
+
+        let screenFrames = NSScreen.screens.map(\.frame)
+        for app in SettingsStore.shared.apps {
+            guard cornerParkBundles.contains(app.bundleIdentifier) else { continue }
+            if let onlyBundleID, app.bundleIdentifier != onlyBundleID { continue }
+            guard let running = app.runningApplication(), !running.isHidden, !running.isTerminated else { continue }
+            let pid = running.processIdentifier
+            guard let resolved = Self.resolveLiveMainWindow(
+                for: running,
+                cached: cachedMainWindows[pid]?.element,
+                preferredFrame: targetContent
+            ) else {
+                continue
+            }
+            let win = resolved.window
+            let wid = (resolved.refreshed ? nil : cachedMainWindowIDs[pid])
+                ?? AccessibilityHelper.cgWindowID(for: win, pid: pid)
+            if resolved.refreshed {
+                cachedMainWindows[pid] = AXElementBox(win)
+                if let wid { cachedMainWindowIDs[pid] = wid }
+            }
+            let cur = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
+                ?? AccessibilityHelper.windowCocoaFrame(win)
+            if let cur, WindowParkPlanner.isWindowParked(cur, screens: screenFrames) {
+                AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: targetContent, setSize: true, isCrossDisplay: true)
+            }
+        }
+    }
+
     // MARK: - Sync Action Executor
 
     private func executeSyncActions(_ actions: [WindowSyncAction]) {
@@ -514,7 +671,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
     }
 
-    /// Ultra-fast (~10µs) WindowServer-only frame read; safe inside `CGEventTap` and 120Hz VSYNC (NEVER blocks on AX IPC).
+    /// Ultra-fast (~10µs) WindowServer-only frame read; safe inside 120Hz VSYNC (NEVER blocks on AX IPC).
     private func currentObservedAppFastWindowServerFrame() -> CGRect? {
         guard let wid = observedWindowID else { return nil }
         return AccessibilityHelper.liveWindowCocoaFrame(windowID: wid)
@@ -565,7 +722,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             axPusher.push(
                 window: mainWin,
                 cocoaRect: targetContent,
-                setSize: setSize || crossDisplay,
+                setSize: fullSettle ? true : setSize,
                 fullSettle: fullSettle,
                 isCrossDisplay: crossDisplay,
                 centerOnly: false
@@ -613,6 +770,9 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         )
 
         let preFrame = currentObservedAppLiveFrame()
+        if let activeBundle = selectedApp?.bundleIdentifier {
+            hideOtherManagedApps(except: activeBundle)
+        }
         let actions = syncController.beginProgrammaticShellMove(
             newWorkspaceFrame: centered,
             preMoveAppFrame: preFrame,
@@ -777,18 +937,28 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     private func waitForMainWindowAndAttach(app: ManagedApp, runningApp: NSRunningApplication?, previousApp: ManagedApp?) {
         launchPollTask?.cancel()
         launchPollTask = Task { [weak self] in
-            for _ in 0..<48 {
+            // Fast 15ms cadence for the first 40 polls (~600ms) so reopened windows snap right away,
+            // then relax to 200ms while waiting on cold app launches.
+            for poll in 0..<90 {
                 if Task.isCancelled { return }
                 guard let self, self.selectedAppID == app.id else { return }
 
                 if let running = runningApp ?? app.runningApplication(), !running.isTerminated {
-                    let cached = self.cachedMainWindows[running.processIdentifier]?.element
-                    if AccessibilityHelper.findMainWindow(for: running, cachedWindow: cached, preferredFrame: self.contentFrame) != nil {
+                    let pid = running.processIdentifier
+                    let cached = self.cachedMainWindows[pid]?.element
+                    let expectedWID = self.cachedMainWindowIDs[pid]
+                    if AccessibilityHelper.fastActiveMainWindow(
+                        for: running,
+                        expectedWindowID: expectedWID,
+                        cachedWindow: cached,
+                        preferredFrame: self.contentFrame
+                    ) != nil {
                         self.attachAndFocusRunningApp(app, running: running, previousApp: previousApp)
                         return
                     }
                 }
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                let sleepNs: UInt64 = poll < 40 ? 15_000_000 : 200_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
             }
             if let self, self.selectedAppID == app.id {
                 self.syncController.resetToIdle(observedAppFrame: nil)
@@ -811,13 +981,10 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         let cached = cachedMainWindows[pid]?.element
 
         if wasHidden {
-            // ZERO-FLASH HIDDEN SWITCH:
-            // Even for Qt WeChat 4.x, the user JUST clicked this app so attempting a pre-unhide move is 100% safe:
-            // if the app moves silently while hidden, we record that capability and unhide directly at `contentFrame`!
-            let liveHiddenWin = AccessibilityHelper.findMainWindow(for: running, cachedWindow: cached, preferredFrame: contentFrame)
-            let preWin = liveHiddenWin ?? cached
+            let skipPreHiddenMove = cornerParkBundles.contains(app.bundleIdentifier)
 
-            if let preWin {
+            if !skipPreHiddenMove,
+               let preWin = AccessibilityHelper.findMainWindow(for: running, cachedWindow: cached, preferredFrame: contentFrame) {
                 cachedMainWindows[pid] = AXElementBox(preWin)
                 let wid = AccessibilityHelper.cgWindowID(for: preWin, pid: pid)
                 let cur = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
@@ -838,14 +1005,14 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     return
                 }
 
-                // Move position FIRST while STILL hidden, wait briefly (~24ms) for WindowServer commit, THEN unhide!
+                // Move while STILL hidden, wait briefly for WindowServer commit, THEN unhide & raise!
                 applyContentFrameSync(to: preWin)
                 launchPollTask?.cancel()
                 launchPollTask = Task { [weak self] in
                     guard let self else { return }
                     var movedWhileHidden = false
                     for _ in 0..<8 {
-                        try? await Task.sleep(nanoseconds: 3_000_000)
+                        try? await Task.sleep(nanoseconds: 5_000_000)
                         if Task.isCancelled || self.selectionEpoch != epoch { return }
                         let nowFr = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
                             ?? AccessibilityHelper.windowCocoaFrame(preWin)
@@ -856,13 +1023,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     }
 
                     guard !Task.isCancelled, self.selectionEpoch == epoch else { return }
-
-                    // If the app accepted our pre-move WITHOUT unhiding itself, unlock background silent pre-sync for it!
-                    if movedWhileHidden && running.isHidden {
-                        self.confirmedSilentHiddenSyncBundles.insert(app.bundleIdentifier)
-                        self.disallowedHiddenPreSyncBundles.remove(app.bundleIdentifier)
-                    }
-
                     self.inFlightUnhides.insert(app.bundleIdentifier)
                     if running.isHidden {
                         running.unhide()
@@ -881,31 +1041,35 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                         return
                     }
 
-                    // Immediate 0ms position-first push right after unhide before entering tight 3ms settle poll
-                    self.applyContentFrameSync(to: preWin)
                     await self.snapAndActivateAfterUnhide(
                         app: app,
                         running: running,
                         previousApp: previousApp,
-                        preferredCachedWindow: preWin,
-                        preferredWID: wid,
                         epoch: epoch
                     )
                 }
                 return
             }
 
-            // No cached or live hidden window handle yet: unhide silently and run tight 3ms snap-before-raise!
+            // Cold-hidden Qt app (e.g. user pressed Cmd+H or woke from hideWorkspace):
+            // On macOS 14+, cooperative `running.activate(options: [])` from a non-activating sidebar is dropped
+            // AND Qt WeChat orders out its window on `hide()`, requiring a LaunchServices reopen (`openApplication`)
+            // to restore its AXWindow. Fire `openApplication` immediately + watch at 2ms (no 500ms timeout!).
             inFlightUnhides.insert(app.bundleIdentifier)
             running.unhide()
+            if let url = app.resolveAppURL() {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+            } else {
+                running.activate(options: [])
+            }
             launchPollTask?.cancel()
             launchPollTask = Task { [weak self] in
                 await self?.snapAndActivateAfterUnhide(
                     app: app,
                     running: running,
                     previousApp: previousApp,
-                    preferredCachedWindow: nil,
-                    preferredWID: nil,
                     epoch: epoch
                 )
             }
@@ -934,68 +1098,70 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         app: ManagedApp,
         running: NSRunningApplication,
         previousApp: ManagedApp?,
-        preferredCachedWindow: AXUIElement?,
-        preferredWID: CGWindowID?,
         epoch: Int
     ) async {
         let pid = running.processIdentifier
+        let expectedWID = cachedMainWindowIDs[pid]
 
-        // Phase 1: Ultra-fast cached-handle push (3ms cadence, 10µs CGSGetWindowBounds verification)
-        // avoids heavy 20-IPC AXWindows enumeration on the critical path right after `running.unhide()`.
-        if let fastWin = preferredCachedWindow ?? cachedMainWindows[pid]?.element {
-            let wid = preferredWID ?? AccessibilityHelper.cgWindowID(for: fastWin, pid: pid)
-            let preFrame = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
-                ?? AccessibilityHelper.windowCocoaFrame(fastWin)
-            if AccessibilityHelper.isWindowResizable(fastWin) {
-                for attempt in 0..<24 {
-                    if Task.isCancelled || selectionEpoch != epoch { return }
-                    let nowFr = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
-                        ?? AccessibilityHelper.windowCocoaFrame(fastWin)
-                    if let nowFr, WindowSyncController.frameDelta(nowFr, contentFrame) <= 2.5 {
-                        cachedMainWindows[pid] = AXElementBox(fastWin)
-                        launchPollTask = nil
-                        completeAttach(
-                            app: app,
-                            running: running,
-                            mainWin: fastWin,
-                            preMoveFrame: preFrame,
-                            alreadyVerifiedAligned: true,
-                            epoch: epoch
-                        )
-                        return
-                    }
-                    if attempt % 2 == 0 {
-                        applyContentFrameSync(to: fastWin)
-                    }
-                    try? await Task.sleep(nanoseconds: 3_000_000)
-                }
-            }
-        }
-
-        // Phase 2: Full live `AXWindows` discovery & genuine alignment wait before raising/activating.
-        for _ in 0..<80 {
+        // Tight 2ms single-IPC watch so Qt WeChat's newly mapped window is moved off its stale
+        // pre-hide position on the very first millisecond its AXUIElement becomes available.
+        for poll in 0..<180 {
             if Task.isCancelled || selectionEpoch != epoch { return }
             let c = cachedMainWindows[pid]?.element
-            if let found = AccessibilityHelper.findMainWindow(for: running, cachedWindow: c, preferredFrame: contentFrame) {
+            if let match = AccessibilityHelper.fastActiveMainWindow(
+                for: running,
+                expectedWindowID: expectedWID,
+                cachedWindow: c,
+                preferredFrame: contentFrame
+            ) {
+                let found = match.window
+                let wid = match.windowID
                 cachedMainWindows[pid] = AXElementBox(found)
-                let wid = AccessibilityHelper.cgWindowID(for: found, pid: pid)
+                if let wid { cachedMainWindowIDs[pid] = wid }
+
                 let preFrame = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
                     ?? AccessibilityHelper.windowCocoaFrame(found)
+                let resizable: Bool
+                if let wid, wid == expectedWID, let cachedRes = cachedMainWindowResizable[pid] {
+                    resizable = cachedRes
+                } else {
+                    resizable = AccessibilityHelper.isWindowResizable(found)
+                    cachedMainWindowResizable[pid] = resizable
+                }
 
                 var didAlign = false
-                if AccessibilityHelper.isWindowResizable(found) {
-                    applyContentFrameSync(to: found)
-                    for step in 0..<40 {
-                        try? await Task.sleep(nanoseconds: 4_000_000)
-                        if Task.isCancelled || selectionEpoch != epoch { return }
-                        let nowFr = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
-                            ?? AccessibilityHelper.windowCocoaFrame(found)
-                        if let nowFr, WindowSyncController.frameDelta(nowFr, contentFrame) <= 2.5 {
-                            didAlign = true
-                            break
-                        }
-                        if step % 3 == 2 {
-                            applyContentFrameSync(to: found)
+                if resizable {
+                    if let preFrame, WindowSyncController.frameDelta(preFrame, contentFrame) <= 2.5 {
+                        didAlign = true
+                    } else {
+                        let crossDisplay = preFrame.map { !areFramesOnSameScreen($0, contentFrame) } ?? true
+                        AccessibilityHelper.fastPositionFirstSnap(
+                            found,
+                            cocoaRect: contentFrame,
+                            curCocoaFrame: preFrame,
+                            isCrossDisplay: crossDisplay
+                        )
+
+                        // Watch via 10µs CGSGetWindowBounds every 2ms; if Qt ignored IPC #1 mid-unhide,
+                        // retry at 12ms (~1 frame), 28ms, 52ms, and 84ms instead of waiting 48ms.
+                        for step in 1...60 {
+                            try? await Task.sleep(nanoseconds: 2_000_000)
+                            if Task.isCancelled || selectionEpoch != epoch { return }
+                            let nowFr = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
+                                ?? AccessibilityHelper.windowCocoaFrame(found)
+                            if let nowFr, WindowSyncController.frameDelta(nowFr, contentFrame) <= 2.5 {
+                                didAlign = true
+                                break
+                            }
+                            if step == 6 || step == 14 || step == 26 || step == 42 {
+                                let retryCross = nowFr.map { !areFramesOnSameScreen($0, contentFrame) } ?? true
+                                AccessibilityHelper.setWindowCocoaFrame(
+                                    found,
+                                    cocoaRect: contentFrame,
+                                    setSize: true,
+                                    isCrossDisplay: retryCross
+                                )
+                            }
                         }
                     }
                 } else {
@@ -1015,7 +1181,9 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 )
                 return
             }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            if poll < 179 {
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
         }
         if !Task.isCancelled && selectionEpoch == epoch {
             launchPollTask = nil
@@ -1027,8 +1195,18 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         if let url = app.resolveAppURL() {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            updateStageState(.launching(app))
-            NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] reopened, _ in
+            // Delay showing the Stage loading placeholder briefly so fast window reopens don't flash.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                guard let self, self.selectionEpoch == epoch, self.stageState == .hidden else {
+                    return
+                }
+                if case .settlingShell(let s) = self.syncController.mode, s.awaitingWindowAttach {
+                    self.updateStageState(.launching(app))
+                }
+            }
+            // Start watching immediately at 15ms cadence rather than waiting for openApplication completion.
+            self.waitForMainWindowAndAttach(app: app, runningApp: running, previousApp: previousApp)
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, _ in
                 Task { @MainActor in
                     guard let self else { return }
                     if self.selectionEpoch != epoch {
@@ -1039,9 +1217,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                             }
                             self.sidebarController?.orderBesideActiveApp()
                         }
-                        return
                     }
-                    self.waitForMainWindowAndAttach(app: app, runningApp: reopened ?? running, previousApp: previousApp)
                 }
             }
         } else {
@@ -1075,18 +1251,22 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             : (currentFrame.map { WindowSyncController.frameDelta($0, contentFrame) > 1.5 } ?? true)
 
         if needsSnap {
-            // Snap BEHIND current front window first, wait briefly for WindowServer commit, THEN raise!
+            // Snap BEHIND current front window first (e.g. moving corner-parked WeChat straight into contentFrame),
+            // wait briefly for WindowServer commit, THEN raise!
             applyContentFrameSync(to: mainWin)
             launchPollTask?.cancel()
             launchPollTask = Task { [weak self] in
                 guard let self else { return }
-                for _ in 0..<6 {
-                    try? await Task.sleep(nanoseconds: 8_000_000)
+                for step in 1...12 {
+                    try? await Task.sleep(nanoseconds: 6_000_000)
                     if Task.isCancelled || self.selectionEpoch != epoch { return }
                     let nowFr = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
                         ?? AccessibilityHelper.windowCocoaFrame(mainWin)
                     if let nowFr, WindowSyncController.frameDelta(nowFr, self.contentFrame) <= 2.5 {
                         break
+                    }
+                    if step == 6 {
+                        self.applyContentFrameSync(to: mainWin)
                     }
                 }
                 guard !Task.isCancelled, self.selectionEpoch == epoch else { return }
@@ -1178,15 +1358,29 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     private func hideOtherManagedApps(except activeBundleID: String) {
         guard SettingsStore.shared.settings.hideInactiveManagedApps else { return }
+        let screenFrames = NSScreen.screens.map(\.frame)
+        let defaultSize = contentFrame.size
+        var toPark: [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)] = []
+
         for app in SettingsStore.shared.apps {
             guard app.bundleIdentifier != activeBundleID, !app.isDetached else { continue }
-            if let running = app.runningApplication(), !running.isHidden {
+            guard let running = app.runningApplication(), !running.isHidden else { continue }
+            if cornerParkBundles.contains(app.bundleIdentifier) {
+                let pid = running.processIdentifier
+                toPark.append((running, cachedMainWindows[pid], cachedMainWindowIDs[pid]))
+            } else {
                 running.hide()
             }
+        }
+
+        if !toPark.isEmpty {
+            parkAppsInCorner(toPark, fallbackSize: defaultSize, screenFrames: screenFrames)
         }
     }
 
     private func hideAllManagedApps() {
+        preSyncGen.bump()
+        restoreCornerParkedAppsIfNeeded(to: contentFrame)
         for app in SettingsStore.shared.apps where !app.isDetached {
             if let running = app.runningApplication(), !running.isHidden {
                 running.hide()
@@ -1195,22 +1389,106 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     }
 
     private func hideStackedAppsOnMoveIfNeeded() {
-        preSyncGen.bump()
         guard !didHideOthersForCurrentMove else { return }
         didHideOthersForCurrentMove = true
+        preSyncGen.bump()
         guard SettingsStore.shared.settings.hideInactiveManagedApps else { return }
         suppressExternalActivationUntil = Date().addingTimeInterval(0.40)
 
         let activeBundle = selectedApp?.bundleIdentifier
-        let toHide = SettingsStore.shared.apps
-            .filter { $0.bundleIdentifier != activeBundle && !$0.isDetached }
-            .compactMap { $0.runningApplication() }
-            .filter { !$0.isHidden }
+        var toHide: [NSRunningApplication] = []
+        var toPark: [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)] = []
 
-        guard !toHide.isEmpty else { return }
-        DispatchQueue.global(qos: .userInteractive).async {
-            for running in toHide {
-                running.hide()
+        for app in SettingsStore.shared.apps {
+            guard app.bundleIdentifier != activeBundle && !app.isDetached else { continue }
+            guard let running = app.runningApplication(), !running.isHidden else { continue }
+            if cornerParkBundles.contains(app.bundleIdentifier) {
+                let pid = running.processIdentifier
+                toPark.append((running, cachedMainWindows[pid], cachedMainWindowIDs[pid]))
+            } else {
+                toHide.append(running)
+            }
+        }
+
+        if !toPark.isEmpty {
+            parkAppsInCorner(toPark, fallbackSize: contentFrame.size, screenFrames: NSScreen.screens.map(\.frame))
+        }
+        if !toHide.isEmpty {
+            DispatchQueue.global(qos: .userInteractive).async {
+                for running in toHide {
+                    running.hide()
+                }
+            }
+        }
+    }
+
+    /// Parks Qt apps (WeChat) in a 1pt screen corner on the serial `preSyncQueue` during active drags so
+    /// they vanish immediately without peeking out behind the dragged window, while keeping their AX handle alive.
+    private func parkAppsInCorner(
+        _ targets: [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)],
+        fallbackSize: CGSize,
+        screenFrames: [CGRect]
+    ) {
+        let gen = preSyncGen.bump()
+        let gate = preSyncGen
+        preSyncQueue.async { [weak self] in
+            for entry in targets {
+                guard gate.current == gen else { return }
+                guard !entry.running.isHidden, !entry.running.isTerminated, !entry.running.isActive else { continue }
+                let pid = entry.running.processIdentifier
+                guard let resolved = Self.resolveLiveMainWindow(
+                    for: entry.running,
+                    cached: entry.cached?.element,
+                    preferredFrame: nil
+                ) else {
+                    continue
+                }
+                let win = resolved.window
+                let wid = (resolved.refreshed ? nil : entry.wid) ?? AccessibilityHelper.cgWindowID(for: win, pid: pid)
+                if resolved.refreshed {
+                    let box = AXElementBox(win)
+                    Task { @MainActor [weak self] in
+                        self?.cachedMainWindows[pid] = box
+                        if let wid { self?.cachedMainWindowIDs[pid] = wid }
+                    }
+                }
+                let cur = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
+                    ?? AccessibilityHelper.windowCocoaFrame(win)
+                if let cur, WindowParkPlanner.isWindowParked(cur, screens: screenFrames) {
+                    continue
+                }
+                let winSize = cur?.size ?? fallbackSize
+                guard let parkOrigin = WindowParkPlanner.parkOrigin(forWindowSize: winSize, screens: screenFrames) else {
+                    continue
+                }
+                let parkRect = CGRect(origin: parkOrigin, size: winSize)
+                let sameScreen: Bool = {
+                    guard let cur, screenFrames.count > 1 else { return true }
+                    let curCenter = CGPoint(x: cur.midX, y: cur.midY)
+                    let hostCenter = CGPoint(x: parkOrigin.x, y: parkOrigin.y + winSize.height)
+                    let curIdx = screenFrames.firstIndex(where: { $0.contains(curCenter) })
+                    let dstIdx = screenFrames.firstIndex(where: { $0.insetBy(dx: -2, dy: -2).contains(hostCenter) })
+                    if let curIdx, let dstIdx { return curIdx == dstIdx }
+                    return false
+                }()
+                if sameScreen {
+                    let axPt = AccessibilityHelper.cocoaToAX(parkRect).origin
+                    _ = AccessibilityHelper.setWindowPosition(win, axPoint: axPt)
+                } else {
+                    AccessibilityHelper.fastPositionFirstSnap(
+                        win,
+                        cocoaRect: parkRect,
+                        curCocoaFrame: cur,
+                        isCrossDisplay: true
+                    )
+                }
+
+                usleep(20_000)
+                guard gate.current == gen else { return }
+                if let after = wid.flatMap({ AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }),
+                   !WindowParkPlanner.isWindowParked(after, screens: screenFrames) {
+                    AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: parkRect, setSize: true, isCrossDisplay: true)
+                }
             }
         }
     }
@@ -1306,9 +1584,17 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     }
 
     func handleSidebarChangedScreen() {
-        let wasPaused = vsyncDisplayLink?.isPaused ?? false
-        installVSyncDisplayLink()
-        vsyncDisplayLink?.isPaused = wasPaused
+        // Defer rebinding off the current run-loop turn so we NEVER invalidate CADisplayLink re-entrantly
+        // inside its own vsyncTick -> fastUpdateFrame -> windowDidChangeScreen stack!
+        guard !pendingDisplayLinkRebind else { return }
+        pendingDisplayLinkRebind = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingDisplayLinkRebind = false
+            let wasPaused = self.vsyncDisplayLink?.isPaused ?? false
+            self.installVSyncDisplayLink()
+            self.vsyncDisplayLink?.isPaused = wasPaused
+        }
     }
 
     /// Red traffic light / Global Hotkey when visible: hides the entire workspace cleanly without quitting chat apps.
@@ -1409,6 +1695,26 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     // MARK: - Bidirectional Sync Callbacks (Sidebar / Stage)
 
+    func handleOwnWindowPointerDown(isStage: Bool) {
+        didHideOthersForCurrentMove = false
+        let actions = syncController.beginOwnWindowInteraction(
+            isLiveResize: false,
+            isStageWindow: isStage,
+            currentAppFrame: currentObservedAppFastWindowServerFrame(),
+            now: nowTime
+        )
+        executeSyncActions(actions)
+    }
+
+    func handleOwnWindowPointerUp(isStage: Bool) {
+        didHideOthersForCurrentMove = false
+        let actions = syncController.endOwnWindowInteraction(
+            hasActiveNativeWindow: isStage ? false : hasActiveNativeWindow,
+            now: nowTime
+        )
+        executeSyncActions(actions)
+    }
+
     func handleSidebarWillStartLiveResize() {
         preSyncGen.bump()
         let actions = syncController.beginOwnWindowInteraction(
@@ -1451,7 +1757,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         let actions = syncController.handleSidebarFrameChanged(
             newSidebarFrame,
             isResize: isResize,
-            isMouseDown: isPrimaryMouseButtonDown,
             isInLiveResize: isOwnWindowInLiveResize,
             currentAppFrame: currentObservedAppFastWindowServerFrame(),
             now: nowTime
@@ -1465,7 +1770,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     func handleStageFrameChanged(_ newStageFrame: CGRect) {
         let actions = syncController.handleStageFrameChanged(
             newStageFrame,
-            isMouseDown: isPrimaryMouseButtonDown,
             isInLiveResize: isOwnWindowInLiveResize,
             now: nowTime
         )
@@ -1502,7 +1806,10 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             stageController?.window?.orderOut(nil)
         } else {
             let actualStage = stageController?.fastUpdateFrame(contentFrame, display: true)
-            syncController.noteProgrammaticOwnWindowFrames(sidebarActual: nil, stageActual: actualStage)
+            syncController.noteProgrammaticOwnWindowFrames(
+                sidebarActual: nil,
+                stageActual: actualStage
+            )
             stageController?.orderBesideSidebar()
         }
     }
@@ -1521,7 +1828,12 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             if observedWindowID == nil {
                 observedWindowID = AccessibilityHelper.cgWindowID(for: window, pid: pid)
             }
-            observedWindowResizable = AccessibilityHelper.isWindowResizable(window)
+            if let wid = observedWindowID {
+                cachedMainWindowIDs[pid] = wid
+            }
+            let resizable = AccessibilityHelper.isWindowResizable(window)
+            observedWindowResizable = resizable
+            cachedMainWindowResizable[pid] = resizable
             return
         }
         detachAXObserver()
@@ -1548,8 +1860,12 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         self.axObserver = observer
         self.observedPID = pid
         self.observedWindow = window
-        self.observedWindowID = AccessibilityHelper.cgWindowID(for: window, pid: pid)
-        self.observedWindowResizable = AccessibilityHelper.isWindowResizable(window)
+        let wid = AccessibilityHelper.cgWindowID(for: window, pid: pid)
+        self.observedWindowID = wid
+        if let wid { self.cachedMainWindowIDs[pid] = wid }
+        let resizable = AccessibilityHelper.isWindowResizable(window)
+        self.observedWindowResizable = resizable
+        self.cachedMainWindowResizable[pid] = resizable
     }
 
     private func detachAXObserver() {
@@ -1572,13 +1888,15 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             let actions = syncController.handleAXExternalAppMoved(
                 liveFrame: liveFrame,
                 isActiveAppResizable: observedWindowResizable,
+                isMouseDown: isPrimaryMouseButtonDown,
+                isOwnWindowInLiveResize: isOwnWindowInLiveResize,
                 now: nowTime
             )
             executeSyncActions(actions)
 
         case kAXUIElementDestroyedNotification:
             if let pid = observedPID {
-                cachedMainWindows.removeValue(forKey: pid)
+                clearCachedWindow(for: pid)
             }
             detachAXObserver()
             if let app = selectedApp, !app.isDetached {
@@ -1620,208 +1938,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Pointer Tracking (Passive CGEventTap + Own-Window Local Monitor + Fallback Global Monitor)
-
-    private func installMouseTrackingMonitors() {
-        installPassiveMouseEventTapIfPossible()
-
-        if localMouseMonitor == nil {
-            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-                guard let self else { return event }
-                if event.type == .leftMouseDown {
-                    let winNum = event.windowNumber
-                    let isSidebar = (winNum == self.sidebarController?.window?.windowNumber)
-                    let isStage = (winNum == self.stageController?.window?.windowNumber)
-                    if isSidebar || isStage {
-                        self.didHideOthersForCurrentMove = false
-                        let actions = self.syncController.beginOwnWindowInteraction(
-                            isLiveResize: false,
-                            isStageWindow: isStage,
-                            currentAppFrame: self.currentObservedAppFastWindowServerFrame(),
-                            now: self.nowTime
-                        )
-                        self.executeSyncActions(actions)
-                    }
-                } else if event.type == .leftMouseUp {
-                    self.didHideOthersForCurrentMove = false
-                    let actions = self.syncController.endOwnWindowInteraction(
-                        hasActiveNativeWindow: self.hasActiveNativeWindow,
-                        now: self.nowTime
-                    )
-                    self.executeSyncActions(actions)
-                }
-                return event
-            }
-        }
-
-        // Fallback global monitor: strictly skipped while passive CGEventTap is active (prevents duplicate/stale events!)
-        if globalMouseMonitor == nil {
-            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
-                let pt = NSEvent.mouseLocation
-                let type = event.type
-                let deliver = {
-                    guard let self, !self.isMouseEventTapActive else { return }
-                    switch type {
-                    case .leftMouseDown:
-                        self.handleGlobalLeftMouseDown(at: pt)
-                    case .leftMouseDragged:
-                        self.handleGlobalLeftMouseDragged(at: pt)
-                    case .leftMouseUp:
-                        self.handleGlobalLeftMouseUp()
-                    default:
-                        break
-                    }
-                }
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated { deliver() }
-                } else {
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated { deliver() }
-                    }
-                }
-            }
-        }
-    }
-
-    private func installPassiveMouseEventTapIfPossible() {
-        guard mouseEventTap == nil, AccessibilityHelper.isTrusted else { return }
-
-        let mask = CGEventMask(
-            (1 << CGEventType.leftMouseDown.rawValue)
-                | (1 << CGEventType.leftMouseDragged.rawValue)
-                | (1 << CGEventType.leftMouseUp.rawValue)
-        )
-
-        let callback: CGEventTapCallBack = { _, type, event, _ in
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                DispatchQueue.main.async {
-                    WindowOrchestrator.shared.reEnableMouseEventTap()
-                }
-                return Unmanaged.passUnretained(event)
-            }
-
-            let qLoc = event.location
-            MainActor.assumeIsolated {
-                let cocoaPt = CGPoint(x: qLoc.x, y: AccessibilityHelper.primaryScreenHeight() - qLoc.y)
-                switch type {
-                case .leftMouseDown:
-                    WindowOrchestrator.shared.handleGlobalLeftMouseDown(at: cocoaPt)
-                case .leftMouseDragged:
-                    WindowOrchestrator.shared.handleGlobalLeftMouseDragged(at: cocoaPt)
-                case .leftMouseUp:
-                    WindowOrchestrator.shared.handleGlobalLeftMouseUp()
-                default:
-                    break
-                }
-            }
-            return Unmanaged.passUnretained(event)
-        }
-
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .tailAppendEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: callback,
-            userInfo: nil
-        ) else {
-            return
-        }
-
-        mouseEventTap = tap
-        isMouseEventTapActive = true
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        mouseEventTapSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-    }
-
-    private func reEnableMouseEventTap() {
-        if let tap = mouseEventTap {
-            CGEvent.tapEnable(tap: tap, enable: true)
-            isMouseEventTapActive = true
-        }
-    }
-
-    private func removeMouseTrackingMonitors() {
-        if let monitor = globalMouseMonitor {
-            NSEvent.removeMonitor(monitor)
-            globalMouseMonitor = nil
-        }
-        if let monitor = localMouseMonitor {
-            NSEvent.removeMonitor(monitor)
-            localMouseMonitor = nil
-        }
-        if let source = mouseEventTapSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            mouseEventTapSource = nil
-        }
-        if let tap = mouseEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFMachPortInvalidate(tap)
-            mouseEventTap = nil
-        }
-        isMouseEventTapActive = false
-    }
-
-    private func ownWindowKind(containing screenPoint: CGPoint) -> (isOwn: Bool, isStage: Bool) {
-        if let sidebarWin = sidebarController?.window, sidebarWin.isVisible,
-           sidebarWin.frame.insetBy(dx: -4, dy: -4).contains(screenPoint) {
-            return (true, false)
-        }
-        if stageState != .hidden,
-           let stageWin = stageController?.window, stageWin.isVisible,
-           stageWin.frame.insetBy(dx: -4, dy: -4).contains(screenPoint) {
-            return (true, true)
-        }
-        return (false, false)
-    }
-
-    private func handleGlobalLeftMouseDown(at point: CGPoint) {
-        guard hasAccessibilityPermission, !isWorkspaceHidden else { return }
-        didHideOthersForCurrentMove = false
-
-        let own = ownWindowKind(containing: point)
-        if own.isOwn {
-            let actions = syncController.beginOwnWindowInteraction(
-                isLiveResize: false,
-                isStageWindow: own.isStage,
-                currentAppFrame: currentObservedAppFastWindowServerFrame(),
-                now: nowTime
-            )
-            executeSyncActions(actions)
-            return
-        }
-
-        syncController.handlePointerDownOutsideOwnWindows(
-            at: point,
-            activeAppLiveFrame: hasActiveNativeWindow ? currentObservedAppFastWindowServerFrame() : nil,
-            isActiveAppResizable: hasActiveNativeWindow && observedWindowResizable,
-            now: nowTime
-        )
-    }
-
-    private func handleGlobalLeftMouseDragged(at point: CGPoint) {
-        guard hasAccessibilityPermission, !isWorkspaceHidden else { return }
-        let actions = syncController.handlePointerDraggedOutsideOwnWindows(
-            at: point,
-            activeAppLiveFrame: hasActiveNativeWindow ? currentObservedAppFastWindowServerFrame() : nil,
-            isActiveAppResizable: hasActiveNativeWindow && observedWindowResizable,
-            now: nowTime
-        )
-        executeSyncActions(actions)
-    }
-
-    private func handleGlobalLeftMouseUp() {
-        didHideOthersForCurrentMove = false
-        let actions = syncController.handlePointerUp(
-            activeAppLiveFrame: hasActiveNativeWindow ? currentObservedAppFastWindowServerFrame() : nil,
-            hasActiveNativeWindow: hasActiveNativeWindow,
-            now: nowTime
-        )
-        executeSyncActions(actions)
-    }
-
     // MARK: - Single Hardware VSYNC Engine (60Hz/120Hz/144Hz CADisplayLink + 10µs CGSGetWindowBounds)
 
     private func installVSyncDisplayLink() {
@@ -1839,10 +1955,10 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     }
 
     @objc private func vsyncTick(_ link: CADisplayLink) {
-        guard hasAccessibilityPermission, !isWorkspaceHidden else { return }
+        guard !isWorkspaceHidden else { return }
 
         let liveFrame: CGRect?
-        if hasActiveNativeWindow, let wid = observedWindowID {
+        if hasAccessibilityPermission, hasActiveNativeWindow, let wid = observedWindowID {
             liveFrame = AccessibilityHelper.liveWindowCocoaFrame(windowID: wid)
         } else {
             liveFrame = nil
@@ -1858,8 +1974,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         let actions = syncController.tickVSync(
             now: nowTime,
             activeAppLiveFrame: liveFrame,
-            isActiveAppResizable: hasActiveNativeWindow && observedWindowResizable,
-            hasActiveNativeWindow: hasActiveNativeWindow,
+            isActiveAppResizable: hasAccessibilityPermission && hasActiveNativeWindow && observedWindowResizable,
+            hasActiveNativeWindow: hasAccessibilityPermission && hasActiveNativeWindow,
             isAXPusherIdle: axPusher.isIdle,
             isMouseDown: isPrimaryMouseButtonDown,
             isOwnWindowInLiveResize: isOwnWindowInLiveResize,
@@ -1890,7 +2006,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
         if let window = observedWindow, observedPID == running.processIdentifier {
             if AccessibilityHelper.windowCocoaFrame(window) == nil {
-                cachedMainWindows.removeValue(forKey: running.processIdentifier)
+                clearCachedWindow(for: running.processIdentifier)
                 detachAXObserver()
                 if let replacement = AccessibilityHelper.findMainWindow(for: running, cachedWindow: nil, preferredFrame: contentFrame) {
                     cachedMainWindows[running.processIdentifier] = AXElementBox(replacement)
@@ -2044,8 +2160,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     app: managed,
                     running: running,
                     previousApp: nil,
-                    preferredCachedWindow: cached,
-                    preferredWID: cached.flatMap { AccessibilityHelper.cgWindowID(for: $0, pid: pid) },
                     epoch: epoch
                 )
             }
@@ -2055,7 +2169,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     }
 
     private func handleAppTerminated(_ terminated: NSRunningApplication) {
-        cachedMainWindows.removeValue(forKey: terminated.processIdentifier)
+        clearCachedWindow(for: terminated.processIdentifier)
         if observedPID == terminated.processIdentifier {
             detachAXObserver()
             syncController.resetToIdle(observedAppFrame: nil)
@@ -2090,7 +2204,6 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     self.hasAccessibilityPermission = trusted
                     if trusted {
                         HotkeyManager.shared.installEventTapIfPossible()
-                        self.installPassiveMouseEventTapIfPossible()
                         DockBadgeMonitor.shared.pollOnce()
                         if let app = self.selectedApp ?? SettingsStore.shared.apps.first {
                             self.selectApp(app, allowAutoLaunch: false)
@@ -2158,6 +2271,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     // MARK: - Context Menu Actions
 
     func quitManagedApp(_ app: ManagedApp) {
+        restoreCornerParkedAppsIfNeeded(to: contentFrame, onlyBundleID: app.bundleIdentifier)
         app.runningApplication()?.terminate()
     }
 
@@ -2170,6 +2284,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     syncController.resetToIdle(observedAppFrame: nil)
                     updateStageState(.detached(updated))
                 }
+                restoreCornerParkedAppsIfNeeded(to: contentFrame, onlyBundleID: updated.bundleIdentifier)
                 updated.runningApplication()?.unhide()
             } else if selectedAppID == updated.id {
                 selectApp(updated, allowAutoLaunch: false)

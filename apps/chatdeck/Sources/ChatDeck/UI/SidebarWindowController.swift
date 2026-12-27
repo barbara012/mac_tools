@@ -9,12 +9,23 @@ final class SidebarPanel: NSPanel {
     /// Set to true while ChatDeck programmatically aligns the sidebar so macOS doesn't silently clamp it
     /// to a different frame than the attached chat window (especially near the menu bar or multi-monitor seams).
     var isProgrammaticFrameUpdate: Bool = false
+    var onPointerDown: (() -> Void)?
+    var onPointerUp: (() -> Void)?
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         if isProgrammaticFrameUpdate {
             return frameRect
         }
         return super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            onPointerDown?()
+        } else if event.type == .leftMouseUp {
+            onPointerUp?()
+        }
+        super.sendEvent(event)
     }
 }
 
@@ -48,6 +59,12 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: panel)
 
         panel.delegate = self
+        panel.onPointerDown = {
+            WindowOrchestrator.shared.handleOwnWindowPointerDown(isStage: false)
+        }
+        panel.onPointerUp = {
+            WindowOrchestrator.shared.handleOwnWindowPointerUp(isStage: false)
+        }
         panel.title = "ChatDeck"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
@@ -109,8 +126,9 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// High-frequency frame update optimized for 120Hz live drag tracking:
-    /// uses `setFrameOrigin` for pure translations to avoid synchronous SwiftUI redraw overhead,
-    /// and returns the actual resulting `panel.frame` for echo-suppression tracking.
+    /// uses `setFrameOrigin` for same-screen pure translations to avoid synchronous SwiftUI redraw overhead,
+    /// and full `setFrame(..., display: true)` + non-activating Space ordering when crossing displays (1x <-> 2x)
+    /// so macOS reliably transfers the panel into the destination display's Space without getting clamped.
     @discardableResult
     func fastUpdateFrame(_ targetFrame: CGRect) -> CGRect {
         panel.isProgrammaticFrameUpdate = true
@@ -122,13 +140,20 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         let current = panel.frame
         let sameSize = abs(current.size.width - targetFrame.size.width) < 0.5
             && abs(current.size.height - targetFrame.size.height) < 0.5
-        if sameSize {
+        let targetCenter = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(targetCenter) })
+        let crossingScreens = (targetScreen != nil && panel.screen != nil && targetScreen != panel.screen)
+
+        if sameSize && !crossingScreens {
             if abs(current.origin.x - targetFrame.origin.x) >= 0.25
                 || abs(current.origin.y - targetFrame.origin.y) >= 0.25 {
                 panel.setFrameOrigin(targetFrame.origin)
             }
         } else {
-            panel.setFrame(targetFrame, display: false, animate: false)
+            panel.setFrame(targetFrame, display: crossingScreens, animate: false)
+            if crossingScreens && panel.isVisible && !panel.isMiniaturized {
+                panel.orderFrontRegardless()
+            }
         }
         return panel.frame
     }
