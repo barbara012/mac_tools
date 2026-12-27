@@ -95,17 +95,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         p.delegate = self
         p.onEscape = { [weak self] in self?.dismiss() }
 
-        // Native NSVisualEffectView (.popover) for genuine crisp Apple vibrancy without washed-out double layers
-        let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 468, height: 410))
-        effectView.material = .popover
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 16
-        effectView.layer?.cornerCurve = .continuous
-        effectView.layer?.masksToBounds = true
-        effectView.autoresizingMask = [.width, .height]
-
+        // Opaque crisp container (no translucent background bleed-through)
         let rootView = TranslatorPopupView(
             state: state,
             onClose: { [weak self] in self?.dismiss() },
@@ -117,13 +107,15 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             }
         )
         let hosting = NSHostingController(rootView: rootView)
-        hosting.view.frame = effectView.bounds
+        hosting.view.frame = NSRect(x: 0, y: 0, width: 468, height: 410)
         hosting.view.autoresizingMask = [.width, .height]
         hosting.view.wantsLayer = true
+        hosting.view.layer?.cornerRadius = 16
+        hosting.view.layer?.cornerCurve = .continuous
+        hosting.view.layer?.masksToBounds = true
         hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
-        effectView.addSubview(hosting.view)
 
-        p.contentView = effectView
+        p.contentView = hosting.view
         self.panel = p
         return p
     }

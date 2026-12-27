@@ -156,6 +156,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popover.contentViewController = hosting
     }
 
+    private func preferredAppearance() -> NSAppearance? {
+        switch state.settings.themeMode {
+        case .dark: return NSAppearance(named: .darkAqua)
+        case .light: return NSAppearance(named: .aqua)
+        case .system: return nil
+        }
+    }
+
     func togglePopover() {
         if popover.isShown {
             closePopover()
@@ -163,6 +171,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             flyoutModel.activeGroupName = nil
             state.isMenuPopoverOpen = true
             ensurePopoverContent()
+            popover.appearance = preferredAppearance()
             popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
             if let popWin = popover.contentViewController?.view.window {
                 popWin.makeKey()
@@ -207,6 +216,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
               let popWindow = popover.contentViewController?.view.window else { return }
 
         let panel = ensureFlyoutPanel()
+        panel.appearance = preferredAppearance()
         let popFrame = popWindow.frame
         let screenFrame = (popWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
@@ -252,16 +262,6 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
 
-        let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 316, height: 480))
-        effectView.material = .popover
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 14
-        effectView.layer?.cornerCurve = .continuous
-        effectView.layer?.masksToBounds = true
-        effectView.autoresizingMask = [.width, .height]
-
         let hosting = NSHostingController(
             rootView: PolicyFlyoutPanelView(
                 state: state,
@@ -270,13 +270,15 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             )
         )
         self.flyoutHosting = hosting
-        hosting.view.frame = effectView.bounds
+        hosting.view.frame = NSRect(x: 0, y: 0, width: 316, height: 480)
         hosting.view.autoresizingMask = [.width, .height]
         hosting.view.wantsLayer = true
+        hosting.view.layer?.cornerRadius = 14
+        hosting.view.layer?.cornerCurve = .continuous
+        hosting.view.layer?.masksToBounds = true
         hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
-        effectView.addSubview(hosting.view)
 
-        panel.contentView = effectView
+        panel.contentView = hosting.view
         self.flyoutPanel = panel
         return panel
     }

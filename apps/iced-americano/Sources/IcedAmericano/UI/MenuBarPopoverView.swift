@@ -8,8 +8,9 @@ final class MenuBarFlyoutModel {
     var activeGroupName: String? = nil
 }
 
-/// High-density native macOS 27 translucent Menu Bar command panel inspired by Surge's clarity
-/// combined with native Liquid Glass aesthetics and a cascading left-side node picker panel.
+/// High-legibility solid-card macOS Menu Bar command panel aligned with the mac_tools unified design system:
+/// - Light Mode (aligned with LunaCal): opaque #F3F4F5 canvas + pure #FFFFFF cards + 0.5pt hairline
+/// - Dark Mode (aligned with CleanLens): opaque #18181A charcoal canvas + #212124 cards + 0.5pt hairline
 struct MenuBarPopoverView: View {
     @Bindable var state: AppState
     @Bindable var flyout: MenuBarFlyoutModel
@@ -23,10 +24,9 @@ struct MenuBarPopoverView: View {
 
     private var policyScrollHeight: CGFloat {
         let count = state.proxyGroups.count
-        if count == 0 { return 68 }
-        // 28pt per compact row; show up to ~13 rows cleanly without clipping, smoothly scrollable for all 21+ groups
-        let ideal = CGFloat(count) * 28.0 + 4.0
-        let maxCap: CGFloat = state.isRunning ? 290 : 370
+        if count == 0 { return 64 }
+        let ideal = CGFloat(count) * 29.0 + 4.0
+        let maxCap: CGFloat = state.isRunning ? 276 : 350
         return min(max(ideal, 56), maxCap)
     }
 
@@ -48,51 +48,36 @@ struct MenuBarPopoverView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 1. Compact Header (Brand + clean single-chevron Profile Menu + Start/Stop)
+        VStack(spacing: 9) {
+            // 1. Compact Header on Opaque Canvas
             headerBar
-                .padding(.horizontal, 12)
-                .padding(.top, 11)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 2)
 
-            // 2. Compact Outbound Mode Pill
+            // 2. Crisp Outbound Mode Segmented Bar
             outboundModeBar
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
 
-            Divider().opacity(0.32)
+            // 3. Sculpted Policy Group Card (Zero Background Bleed!)
+            policyListCard
 
-            // 3. Surge-grade High-Density Policy Group List (ALL groups cleanly visible & scrollable!)
-            policyListSection
-                .padding(.vertical, 6)
-
-            // 4. Live Speed + Top Active Clients / Hosts (when running)
+            // 4. Live Speed + Top Active Clients Card (when running)
             if state.isRunning {
-                Divider().opacity(0.32)
-                liveTelemetrySection
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                liveTelemetryCard
             }
 
-            Divider().opacity(0.32)
-
-            // 5. Compact Dual-Mode Toggles (System Proxy & Enhanced Mode)
+            // 5. Dual-Mode Toggle Cards (System Proxy & Enhanced Mode)
             dualModeRow
-                .padding(.horizontal, 10)
-                .padding(.top, 7)
-                .padding(.bottom, 5)
 
             // 5.5 Update Banner (only rendered when a newer release exists)
             MenuBarUpdateBanner(updater: state.updater)
-                .padding(.horizontal, 10)
 
             // 6. Sleek Action Footer
             footerBar
-                .padding(.horizontal, 10)
-                .padding(.bottom, 9)
         }
-        .frame(width: 318)
-        .background(Color.clear)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .frame(width: 326)
+        .background(BrandColors.baseCanvas(scheme).ignoresSafeArea())
     }
 
     // MARK: - 1. Header Bar
@@ -101,21 +86,21 @@ struct MenuBarPopoverView: View {
         HStack(spacing: 9) {
             AppIconBadge(size: 30)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 5) {
                     Text("冰美式")
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary)
                     Circle()
                         .fill(state.isRunning ? BrandColors.accentGreen : BrandColors.accentCoffee)
                         .frame(width: 6.5, height: 6.5)
                     if state.isRunning {
                         Text(verbatim: ":\(state.effectiveMixedPort)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                // Single clean chevron (borderlessButton Menu renders native chevron automatically)
                 Menu {
                     ForEach(state.profiles) { p in
                         Button { state.selectProfile(p.id) } label: {
@@ -149,13 +134,13 @@ struct MenuBarPopoverView: View {
                     Text(state.isRunning ? "停止" : "启动")
                         .font(.system(size: 11.5, weight: .bold))
                 }
-                .foregroundStyle(state.isRunning ? BrandColors.accentRed : .white)
+                .foregroundStyle(state.isRunning ? BrandColors.accentRedText(scheme) : .white)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 5.5)
+                .padding(.vertical, 6)
                 .background(
                     Capsule().fill(
                         state.isRunning
-                            ? BrandColors.accentRed.opacity(scheme == .dark ? 0.22 : 0.14)
+                            ? BrandColors.accentRed.opacity(scheme == .dark ? 0.20 : 0.12)
                             : BrandColors.accentGreenFill
                     )
                 )
@@ -180,12 +165,16 @@ struct MenuBarPopoverView: View {
                         .font(.system(size: 11.5, weight: sel ? .semibold : .medium))
                         .foregroundStyle(sel ? .primary : .secondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 5.5)
                         .background {
                             if sel {
                                 Capsule()
-                                    .fill(scheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.92))
-                                    .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
+                                    .fill(scheme == .dark ? Color.white.opacity(0.15) : Color.white)
+                                    .shadow(
+                                        color: Color.black.opacity(scheme == .dark ? 0.22 : 0.07),
+                                        radius: 2,
+                                        y: 1
+                                    )
                                     .matchedGeometryEffect(id: "pop_mode", in: modeNS)
                             }
                         }
@@ -194,34 +183,45 @@ struct MenuBarPopoverView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(2.5)
+        .padding(3)
         .background(
-            Capsule().fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.065))
+            Capsule().fill(scheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.055))
         )
     }
 
-    // MARK: - 3. High-Density Policy Group List
+    // MARK: - 3. Sculpted Policy Group Card
 
-    private var policyListSection: some View {
-        VStack(spacing: 2) {
+    private var policyListCard: some View {
+        VStack(spacing: 0) {
             HStack {
                 Text("策略组 (\(state.proxyGroups.count))")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if state.isRunning {
                     Button { state.testAllGroupsDelay() } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 3.5) {
                             Image(systemName: "bolt.fill").font(.system(size: 9, weight: .bold))
-                            Text("全部测速").font(.system(size: 10.5, weight: .semibold))
+                            Text("全部测速").font(.system(size: 11, weight: .semibold))
                         }
-                        .foregroundStyle(BrandColors.accentBlue)
+                        .foregroundStyle(BrandColors.accentGreenText(scheme))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule().fill(BrandColors.accentGreen.opacity(scheme == .dark ? 0.14 : 0.11))
+                        )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 2)
+            .padding(.horizontal, 11)
+            .padding(.top, 9)
+            .padding(.bottom, 7)
+
+            Rectangle()
+                .fill(BrandColors.hairline(scheme))
+                .frame(height: 0.5)
+                .padding(.horizontal, 10)
 
             if state.proxyGroups.isEmpty {
                 Text("尚未导入策略组")
@@ -247,23 +247,23 @@ struct MenuBarPopoverView: View {
                                     Spacer(minLength: 6)
 
                                     Text(group.now.isEmpty ? "未选择" : group.now)
-                                        .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
-                                        .foregroundStyle(isActive ? BrandColors.accentGreen : .secondary)
+                                        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                                        .foregroundStyle(isActive ? BrandColors.accentGreenText(scheme) : .secondary)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
 
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(isActive ? BrandColors.accentGreen : Color.secondary.opacity(0.55))
+                                        .foregroundStyle(isActive ? BrandColors.accentGreenText(scheme) : Color.secondary.opacity(0.55))
                                 }
-                                .padding(.horizontal, 10)
-                                .frame(height: 27)
+                                .padding(.horizontal, 9)
+                                .frame(height: 28)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                                         .fill(
                                             isActive
                                                 ? BrandColors.controlActive(scheme)
-                                                : (isHovered ? (scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)) : Color.clear)
+                                                : (isHovered ? (scheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.048)) : Color.clear)
                                         )
                                 )
                                 .contentShape(Rectangle())
@@ -272,7 +272,6 @@ struct MenuBarPopoverView: View {
                             .onHover { hovering in
                                 if hovering {
                                     hoveredGroup = group.name
-                                    // If the side flyout is already open, seamlessly cascade to hovered group (just like Surge!)
                                     if flyout.activeGroupName != nil && flyout.activeGroupName != group.name {
                                         onSelectGroupForFlyout(group.name)
                                     }
@@ -282,26 +281,28 @@ struct MenuBarPopoverView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 6)
+                    .padding(5)
                 }
                 .frame(height: policyScrollHeight)
             }
         }
+        .spatialPanel(cornerRadius: 13)
     }
 
-    // MARK: - 4. Live Speed & Top Active Clients / Hosts
+    // MARK: - 4. Live Speed & Top Active Clients Card
 
-    private var liveTelemetrySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Circle().fill(BrandColors.accentGreen).frame(width: 5.5, height: 5.5)
+    private var liveTelemetryCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Circle().fill(BrandColors.accentGreen).frame(width: 6, height: 6)
                     Text("↓ \(Formatters.formatSpeed(state.currentTraffic.downBytesPerSec))")
                         .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .foregroundStyle(.primary)
                 }
-                HStack(spacing: 4) {
-                    Circle().fill(BrandColors.accentOrange).frame(width: 5.5, height: 5.5)
+                HStack(spacing: 5) {
+                    Circle().fill(BrandColors.accentOrange).frame(width: 6, height: 6)
                     Text("↑ \(Formatters.formatSpeed(state.currentTraffic.upBytesPerSec))")
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
@@ -315,11 +316,11 @@ struct MenuBarPopoverView: View {
                         state.runDiagnostics()
                     } label: {
                         Text(state.diagnostics.isRunning ? "探测中…" : "连通性")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(BrandColors.pill(scheme), in: Capsule())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(BrandColors.panelRecessed(scheme), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -327,7 +328,11 @@ struct MenuBarPopoverView: View {
 
             let items = topTrafficItems
             if !items.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
+                Rectangle()
+                    .fill(BrandColors.hairline(scheme))
+                    .frame(height: 0.5)
+
+                VStack(alignment: .leading, spacing: 4) {
                     Text(state.settings.processMatchEnabled ? "活跃应用" : "活跃连接")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.tertiary)
@@ -336,10 +341,11 @@ struct MenuBarPopoverView: View {
                             Text(String(item.name.prefix(1)).uppercased())
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                 .foregroundStyle(.primary.opacity(0.80))
-                                .frame(width: 17, height: 17)
-                                .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                                .frame(width: 18, height: 18)
+                                .background(BrandColors.panelRecessed(scheme), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                             Text(item.name)
                                 .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 6)
@@ -348,22 +354,24 @@ struct MenuBarPopoverView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(height: 19)
+                        .frame(height: 20)
                     }
                 }
             }
         }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .spatialPanel(cornerRadius: 13)
     }
 
     // MARK: - 5. Dual Mode Row
 
     private var dualModeRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             compactModeChip(
                 title: "系统代理",
                 subtitle: ":\(String(state.effectiveMixedPort))",
-                isOn: state.settings.systemProxyEnabled,
-                tint: BrandColors.accentBlue
+                isOn: state.settings.systemProxyEnabled
             ) {
                 state.setSystemProxyEnabled(!state.settings.systemProxyEnabled)
             }
@@ -371,35 +379,48 @@ struct MenuBarPopoverView: View {
             compactModeChip(
                 title: "增强模式",
                 subtitle: state.settings.enhancedModeEnabled ? "TUN" : "关闭",
-                isOn: state.settings.enhancedModeEnabled,
-                tint: BrandColors.accentGreen
+                isOn: state.settings.enhancedModeEnabled
             ) {
                 state.setEnhancedModeEnabled(!state.settings.enhancedModeEnabled)
             }
         }
     }
 
-    private func compactModeChip(title: String, subtitle: String, isOn: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func compactModeChip(title: String, subtitle: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        let activeTint = BrandColors.accentGreenText(scheme)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isOn ? tint : Color.secondary.opacity(0.55))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(isOn ? BrandColors.accentGreen : Color.secondary.opacity(0.45))
                 Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 2)
                 Text(subtitle)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(isOn ? tint : .secondary)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isOn ? activeTint : .secondary)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6.5)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isOn ? tint.opacity(scheme == .dark ? 0.18 : 0.11) : (scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)))
+                ZStack {
+                    shape.fill(BrandColors.panelSurface(scheme))
+                    if isOn {
+                        shape.fill(BrandColors.accentGreen.opacity(scheme == .dark ? 0.13 : 0.08))
+                    }
+                }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                shape.strokeBorder(
+                    isOn
+                        ? BrandColors.accentGreen.opacity(scheme == .dark ? 0.28 : 0.30)
+                        : BrandColors.hairline(scheme),
+                    lineWidth: 0.5
+                )
+            )
+            .contentShape(shape)
         }
         .buttonStyle(TactileScaleButtonStyle(scale: 0.96))
     }
@@ -407,34 +428,33 @@ struct MenuBarPopoverView: View {
     // MARK: - 6. Action Footer
 
     private var footerBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             footerBtn("terminal", "终端") { state.copyTerminalProxyCommand() }
             footerBtn("arrow.clockwise", "清 DNS") { state.flushDnsCache() }
             footerBtn("macwindow", "主界面") { onOpenDashboard() }
-            footerBtn("power", "退出", tint: BrandColors.accentRed) { onQuit() }
+            footerBtn("power", "退出", tint: BrandColors.accentRedText(scheme)) { onQuit() }
         }
     }
 
     private func footerBtn(_ icon: String, _ title: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 10.5, weight: .semibold))
                 Text(title).font(.system(size: 11, weight: .medium))
             }
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
-            )
-            .contentShape(Rectangle())
+            .padding(.vertical, 7)
+            .background(shape.fill(BrandColors.panelSurface(scheme)))
+            .overlay(shape.strokeBorder(BrandColors.hairline(scheme), lineWidth: 0.5))
+            .contentShape(shape)
         }
-        .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
+        .buttonStyle(TactileScaleButtonStyle(scale: 0.95))
     }
 }
 
-// MARK: - Left Cascading Liquid Glass Node Picker Panel (Surge-Grade Scannability!)
+// MARK: - Left Cascading Solid-Card Node Picker Panel
 
 struct PolicyFlyoutPanelView: View {
     @Bindable var state: AppState
@@ -450,20 +470,21 @@ struct PolicyFlyoutPanelView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             if let group = currentGroup {
-                // Top Benchmark & Group Title Bar
+                // Header
                 HStack(spacing: 8) {
                     Text(group.name)
-                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
 
                     Text("\(group.all.count)")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(BrandColors.pill(scheme), in: Capsule())
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(BrandColors.panelRecessed(scheme), in: Capsule())
 
                     Spacer()
 
@@ -479,10 +500,13 @@ struct PolicyFlyoutPanelView: View {
                             Text(group.isTesting ? "测速中" : "测速")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        .foregroundStyle(BrandColors.accentBlue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(BrandColors.accentBlue.opacity(0.14), in: Capsule())
+                        .foregroundStyle(BrandColors.accentGreenText(scheme))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            BrandColors.accentGreen.opacity(scheme == .dark ? 0.15 : 0.12),
+                            in: Capsule()
+                        )
                     }
                     .buttonStyle(TactileScaleButtonStyle(scale: 0.93))
                     .disabled(!state.isRunning || group.isTesting)
@@ -492,16 +516,13 @@ struct PolicyFlyoutPanelView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.secondary)
                             .frame(width: 22, height: 22)
-                            .background(BrandColors.pill(scheme), in: Circle())
+                            .background(BrandColors.panelRecessed(scheme), in: Circle())
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 2)
 
-                Divider().opacity(0.32)
-
-                // Flat LazyVStack of full-width node rows with Surge-style colored latency pills
+                // Crisp Node List Card
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(spacing: 1) {
                         ForEach(Array(group.all.enumerated()), id: \.offset) { _, node in
@@ -510,15 +531,14 @@ struct PolicyFlyoutPanelView: View {
                             let delayMs = state.proxyNodes[node]?.delayMs
 
                             HStack(spacing: 6) {
-                                // Fixed checkmark gutter (14pt) for laser-straight alignment
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(isSel ? BrandColors.accentBlue : .clear)
+                                    .foregroundStyle(isSel ? BrandColors.accentGreenText(scheme) : .clear)
                                     .frame(width: 14)
 
                                 Text(node)
                                     .font(.system(size: 12.5, weight: isSel ? .semibold : .regular))
-                                    .foregroundStyle(isSel ? BrandColors.accentBlue : .primary)
+                                    .foregroundStyle(isSel ? BrandColors.accentGreenText(scheme) : .primary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
 
@@ -529,13 +549,13 @@ struct PolicyFlyoutPanelView: View {
                                 }
                             }
                             .padding(.horizontal, 8)
-                            .frame(height: 27)
+                            .frame(height: 28)
                             .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                                     .fill(
                                         isSel
-                                            ? BrandColors.accentBlue.opacity(scheme == .dark ? 0.18 : 0.10)
-                                            : (isHov ? (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055)) : Color.clear)
+                                            ? BrandColors.accentGreen.opacity(scheme == .dark ? 0.16 : 0.10)
+                                            : (isHov ? (scheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.048)) : Color.clear)
                                     )
                             )
                             .contentShape(Rectangle())
@@ -548,16 +568,24 @@ struct PolicyFlyoutPanelView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 6)
+                    .padding(5)
                 }
+                .spatialPanel(cornerRadius: 12)
             }
         }
+        .padding(10)
         .frame(width: 316)
+        .frame(maxHeight: .infinity)
+        .background(BrandColors.baseCanvas(scheme))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(BrandColors.hairline(scheme), lineWidth: 0.5)
+        )
     }
 }
 
-/// High-contrast Surge-inspired compact latency badge (vivid green / amber / crimson red pills).
+/// High-contrast compact latency badge.
 private struct PopoverLatencyBadge: View {
     let delayMs: Int?
     var onTap: (() -> Void)? = nil
@@ -571,7 +599,7 @@ private struct PopoverLatencyBadge: View {
 
     private var badgeFill: Color {
         guard let ms = delayMs else {
-            return scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.065)
+            return BrandColors.panelRecessed(scheme)
         }
         if ms <= 0 { return BrandColors.accentRed }
         if ms < 160 { return BrandColors.accentGreenFill }
@@ -591,7 +619,7 @@ private struct PopoverLatencyBadge: View {
             .frame(minWidth: 48)
             .padding(.horizontal, 5)
             .padding(.vertical, 2.5)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(badgeFill))
+            .background(RoundedRectangle(cornerRadius: 5.5, style: .continuous).fill(badgeFill))
 
         if let onTap {
             Button(action: onTap) { label }
@@ -603,10 +631,13 @@ private struct PopoverLatencyBadge: View {
 }
 
 private struct MenuBarUpdateBanner: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var updater: MacToolsUpdater
 
     var body: some View {
         if let rel = updater.status.availableRelease {
+            let tintText = BrandColors.accentGreenText(scheme)
+            let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
             Button {
                 updater.presentUpdateWindow()
             } label: {
@@ -615,19 +646,32 @@ private struct MenuBarUpdateBanner: View {
                         .fill(BrandColors.accentGreen)
                         .frame(width: 6, height: 6)
                     Text("发现新版本 v\(rel.version)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(BrandColors.accentGreen)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tintText)
                     Spacer()
                     Text("一键更新")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(BrandColors.accentGreen)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(BrandColors.accentGreenFill))
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5.5)
-                .background(BrandColors.accentGreen.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.vertical, 7)
+                .background(
+                    ZStack {
+                        shape.fill(BrandColors.panelSurface(scheme))
+                        shape.fill(BrandColors.accentGreen.opacity(scheme == .dark ? 0.14 : 0.08))
+                    }
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        BrandColors.accentGreen.opacity(scheme == .dark ? 0.28 : 0.30),
+                        lineWidth: 0.5
+                    )
+                )
             }
-            .buttonStyle(TactileScaleButtonStyle(scale: 0.96))
-            .padding(.bottom, 5)
+            .buttonStyle(TactileScaleButtonStyle(scale: 0.97))
         }
     }
 }

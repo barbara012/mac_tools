@@ -23,14 +23,14 @@ struct MenuBarView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 1. Refined Header: Real App Icon + Title + Clickable Engine Switcher
+        VStack(spacing: 10) {
+            // 1. Clean Header Row on Opaque Canvas
             HStack(spacing: 9) {
                 SnapAppIcon(size: 30)
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text("SnapTrans")
-                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundStyle(.primary)
 
                     Menu {
@@ -53,12 +53,12 @@ struct MenuBarView: View {
                             onOpenSettings()
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 4.5) {
                             Circle()
                                 .fill(SnapTheme.statusReady)
                                 .frame(width: 5.5, height: 5.5)
                             Text(activeEngineSummary)
-                                .font(.system(size: 11, weight: .regular))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -78,25 +78,20 @@ struct MenuBarView: View {
                 } label: {
                     Text(state.config.screenshotMode == .visionOCRThenLLM ? "OCR" : "Vision")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule().fill(SnapTheme.trackFill(scheme))
-                        )
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(SnapTheme.cardFill(scheme)))
+                        .overlay(Capsule().strokeBorder(SnapTheme.stroke(scheme), lineWidth: 0.5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
                 .help(state.config.screenshotMode == .visionOCRThenLLM
                       ? "当前截屏使用 Apple Vision OCR（点击切为多模态识图直译）"
                       : "当前截屏使用多模态识图直译（点击切为 Apple Vision OCR）")
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 11)
-            .padding(.bottom, 9)
+            .padding(.horizontal, 2)
 
-            Divider().opacity(0.28)
-
-            // 2. Crisp Monochrome Action Rows with Smooth Hover Highlight
+            // 2. Sculpted Opaque Actions Card (High-Legibility Light & Pro Dark)
             VStack(spacing: 2) {
                 menuActionRow(
                     id: "shot",
@@ -142,71 +137,68 @@ struct MenuBarView: View {
                     state.openManualInput()
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
+            .padding(5)
+            .snapCard(cornerRadius: 12)
 
-            Divider().opacity(0.28)
-
-            // 3. Single-Row Native Segmented Capsule for Prompt Preset (Zero Color Noise!)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 2) {
-                    ForEach(state.config.prompts.prefix(4)) { preset in
-                        let sel = state.config.activePromptId == preset.id
-                        Button {
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
-                                state.selectPrompt(preset.id)
-                            }
-                        } label: {
-                            Text(shortPromptTitle(preset))
-                                .font(.system(size: 11.5, weight: sel ? .semibold : .medium))
-                                .foregroundStyle(sel ? .primary : .secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .background {
-                                    if sel {
-                                        Capsule()
-                                            .fill(SnapTheme.thumbFill(scheme))
-                                            .shadow(color: Color.black.opacity(scheme == .dark ? 0.24 : 0.09), radius: 2.5, y: 1)
-                                            .matchedGeometryEffect(id: "prompt_pill", in: promptNS)
-                                    }
-                                }
-                                .contentShape(Capsule())
+            // 3. Single-Row Native Segmented Capsule for Prompt Preset
+            HStack(spacing: 2) {
+                ForEach(state.config.prompts.prefix(4)) { preset in
+                    let sel = state.config.activePromptId == preset.id
+                    Button {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                            state.selectPrompt(preset.id)
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        Text(shortPromptTitle(preset))
+                            .font(.system(size: 11.5, weight: sel ? .semibold : .medium))
+                            .foregroundStyle(sel ? .primary : .secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .background {
+                                if sel {
+                                    Capsule()
+                                        .fill(SnapTheme.thumbFill(scheme))
+                                        .shadow(
+                                            color: Color.black.opacity(scheme == .dark ? 0.22 : 0.07),
+                                            radius: 2,
+                                            y: 1
+                                        )
+                                        .matchedGeometryEffect(id: "prompt_pill", in: promptNS)
+                                }
+                            }
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(2.5)
-                .background(Capsule().fill(SnapTheme.trackFill(scheme)))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(3)
+            .background(Capsule().fill(SnapTheme.trackFill(scheme)))
 
-            Divider().opacity(0.28)
-
-            // 4. Clean Borderless Footer Bar (Native macOS Menu Polish)
-            HStack(spacing: 4) {
+            // 4. Clean Action Footer
+            HStack(spacing: 6) {
                 Button {
                     onClosePopover()
                     onOpenSettings()
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: "gearshape")
                             .font(.system(size: 11.5, weight: .medium))
                         Text("设置…")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(hoveredFooter == "settings" ? SnapTheme.hoverFill(scheme) : Color.clear)
                     )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hoveredFooter = $0 ? "settings" : (hoveredFooter == "settings" ? nil : hoveredFooter) }
+
+                Spacer(minLength: 4)
 
                 SnapTransUpdatePill(updater: state.updater) {
                     onClosePopover()
@@ -218,23 +210,24 @@ struct MenuBarView: View {
                 } label: {
                     Text("退出")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(hoveredFooter == "quit" ? SnapTheme.statusError : .secondary)
+                        .foregroundStyle(hoveredFooter == "quit" ? SnapTheme.errorText(scheme) : .secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(hoveredFooter == "quit" ? SnapTheme.statusError.opacity(0.11) : Color.clear)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(hoveredFooter == "quit" ? SnapTheme.statusError.opacity(0.12) : Color.clear)
                         )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hoveredFooter = $0 ? "quit" : (hoveredFooter == "quit" ? nil : hoveredFooter) }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
         }
-        .frame(width: 268)
-        .background(Color.clear)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .frame(width: 280)
+        .background(SnapTheme.canvas(scheme).ignoresSafeArea())
     }
 
     private var activeEngineSummary: String {
@@ -276,10 +269,10 @@ struct MenuBarView: View {
                     KeycapBadge(text: shortcut)
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 30)
+            .padding(.horizontal, 9)
+            .frame(height: 32)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isHover ? SnapTheme.hoverFill(scheme) : Color.clear)
             )
             .contentShape(Rectangle())
@@ -296,28 +289,28 @@ struct MenuBarView: View {
 }
 
 private struct SnapTransUpdatePill: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var updater: MacToolsUpdater
     let onTap: () -> Void
 
     var body: some View {
         if let release = updater.status.availableRelease {
             Button(action: onTap) {
-                HStack(spacing: 4) {
+                HStack(spacing: 4.5) {
                     Circle()
-                        .fill(Color(red: 0.188, green: 0.820, blue: 0.345))
+                        .fill(SnapTheme.statusReady)
                         .frame(width: 5.5, height: 5.5)
-                    Text("v\(release.version)")
+                    Text("更新 v\(release.version)")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color(red: 0.188, green: 0.820, blue: 0.345))
+                        .foregroundStyle(SnapTheme.accentText(scheme))
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color(red: 0.188, green: 0.820, blue: 0.345).opacity(0.14))
+                    Capsule().fill(SnapTheme.statusReady.opacity(scheme == .dark ? 0.16 : 0.13))
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileScaleButtonStyle(scale: 0.94))
             .help("发现新版本 \(release.displayVersion)，点击一键下载替换")
         }
     }

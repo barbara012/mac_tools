@@ -55,6 +55,8 @@ struct TranslatorPopupView: View {
             }
         }
         .frame(minWidth: 390, maxWidth: 760, minHeight: 270, maxHeight: 760)
+        .background(SnapTheme.canvas(scheme))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(SnapTheme.stroke(scheme), lineWidth: 0.75)
@@ -94,7 +96,7 @@ struct TranslatorPopupView: View {
 
             GhostIconButton(
                 icon: state.isPinned ? "pin.fill" : "pin",
-                tint: state.isPinned ? SnapTheme.accent : .secondary,
+                tint: state.isPinned ? SnapTheme.accentText(scheme) : .secondary,
                 helpText: state.isPinned ? "取消置顶" : "钉住窗口"
             ) {
                 state.isPinned.toggle()
@@ -128,7 +130,7 @@ struct TranslatorPopupView: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(SnapTheme.accent)
+            .foregroundStyle(SnapTheme.accentText(scheme))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -418,7 +420,7 @@ struct TranslatorPopupView: View {
                     GhostIconButton(icon: "speaker.wave.2", size: 22, iconSize: 10.5, helpText: "朗读译文") {
                         state.speech.toggleSpeak(res.outputText, language: state.selectedTargetLanguage)
                     }
-                    GhostIconButton(icon: "doc.on.doc", tint: SnapTheme.accent, size: 22, iconSize: 10.5, helpText: "复制译文 (⌘⇧C)") {
+                    GhostIconButton(icon: "doc.on.doc", tint: SnapTheme.accentText(scheme), size: 22, iconSize: 10.5, helpText: "复制译文 (⌘⇧C)") {
                         state.copyText(res.outputText)
                     }
                 }
@@ -434,7 +436,7 @@ struct TranslatorPopupView: View {
                         Button("检查设置") { onOpenSettings() }
                             .buttonStyle(.plain)
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(SnapTheme.accent)
+                            .foregroundStyle(SnapTheme.accentText(scheme))
                         Button("重试") { state.retranslate(forceVisionDirect: res.usedVisionDirect) }
                             .buttonStyle(.plain)
                             .font(.system(size: 11.5, weight: .medium))

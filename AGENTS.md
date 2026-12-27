@@ -96,3 +96,42 @@ git push origin main
 git tag -a v1.1.0 -m "Release v1.1.0: add <NewApp>"
 git push origin v1.1.0
 ```
+
+---
+
+## Part 3 — Unified Visual & UX Design Standard (Mandatory for All Tools)
+
+Every macOS utility in `mac_tools` MUST share the exact same high-legibility dual-mode visual language:
+
+### 1. Opaque Surfaces First (Zero Background Bleed-Through)
+- **Never** leave menu-bar popovers (`NSPopover`) or floating panels with `.clear` / translucent `NSVisualEffectView` backdrops where dark videos or busy webpages behind the window muddy text contrast.
+- Always fill popover & window roots with a **solid opaque canvas** (`.ignoresSafeArea()`) and group content into **elevated opaque cards** separated by breathing space (`8–12pt`) instead of raw horizontal divider lines:
+  - **Dark Mode (Apple Pro Dark — Reference: CleanLens)**:
+    - Base canvas: `#18181A` (`rgb(0.094, 0.094, 0.102)`)
+    - Card surface: `#212124` (`rgb(0.130, 0.130, 0.141)`)
+    - Recessed track/well: `white.opacity(0.055)`
+    - Active control pill: `white.opacity(0.14–0.15)`
+    - Outer card hairline: `white.opacity(0.06)` at `0.5pt` (outer cards only; zero wireframe button cages)
+  - **Light Mode (Crisp Alabaster — Reference: LunaCal)**:
+    - Base canvas: `#F3F4F5` (`rgb(0.953, 0.955, 0.962)`)
+    - Card surface: `#FFFFFF` (pure opaque white with whisper-soft shadow `black.opacity(0.03–0.04)`)
+    - Recessed track/well: `black.opacity(0.045)`
+    - Active control thumb: `#FFFFFF`
+    - Outer card hairline: `black.opacity(0.07)` at `0.5pt`
+
+### 2. Disciplined Semantic Palette & Mode-Aware Text Contrast
+- **Primary Accent / Healthy / CTA**:
+  - CTA fill (with crisp white label): `#28B751` (`rgb(0.157, 0.718, 0.318)`)
+  - Dark Mode text / badge / indicator: Apple Safe Green `#30D158` (`rgb(0.188, 0.820, 0.345)`)
+  - Light Mode text / badge / indicator: Deep Emerald `#148A38` (`rgb(0.078, 0.541, 0.220)`) — never place bright neon `#30D158` text on pale light backgrounds.
+- **Secondary Accent / Review / Upload / Festivals**:
+  - Dark Mode: Warm Amber `#FE9B2A` (`rgb(0.996, 0.608, 0.165)`)
+  - Light Mode: Deep Amber `#C86A08` (`rgb(0.784, 0.416, 0.031)`)
+- **Destructive / Timeout / Statutory Holiday**:
+  - Dark Mode: Calm Red `#EB453D` (`rgb(0.920, 0.270, 0.240)`)
+  - Light Mode: Deep Red `#D12E29` (`rgb(0.820, 0.180, 0.160)`)
+- Avoid electric blue (`#007AFF`) gradient walls, colored drop shadows, and excess inner borders.
+
+### 3. In-App 1-Click Updates & CI Compatibility
+- Every app integrates the zero-dependency CDN updater (`versions.json` from `releases/latest/download/versions.json`), with a standalone update window and `beforeTerminate` cleanup hook.
+- Avoid `private let`/`private var` stored properties with default values on non-private `struct`s that rely on synthesized memberwise `init` across files (breaks Swift 6.0/6.1 CI runners). Use `private func` or an explicit `init`.

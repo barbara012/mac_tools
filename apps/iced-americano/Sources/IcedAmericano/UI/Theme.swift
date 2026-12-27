@@ -15,16 +15,34 @@ enum BrandColors {
     static let accentPurple = Color(red: 0.596, green: 0.596, blue: 0.616)       // Neutral slate gray
     static let accentCoffee = Color(red: 0.76, green: 0.58, blue: 0.39)
 
+    static func accentGreenText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? accentGreen                                                        // #30D158
+            : Color(red: 0.078, green: 0.541, blue: 0.220)                       // #148A38 high-contrast emerald
+    }
+
+    static func accentOrangeText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? accentOrange                                                       // #FE9B2A
+            : Color(red: 0.784, green: 0.416, blue: 0.031)                       // #C86A08 high-contrast amber
+    }
+
+    static func accentRedText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? accentRed                                                          // #EB453D
+            : Color(red: 0.820, green: 0.180, blue: 0.160)                       // #D12E29 high-contrast red
+    }
+
     static func baseCanvas(_ scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.094, green: 0.094, blue: 0.102)                       // #18181A pure neutral charcoal
-            : Color(red: 0.953, green: 0.955, blue: 0.962)
+            : Color(red: 0.953, green: 0.955, blue: 0.962)                       // #F3F4F5 pure alabaster
     }
 
     static func panelSurface(_ scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.130, green: 0.130, blue: 0.141)                       // #212124 matte charcoal card
-            : Color.white.opacity(0.92)
+            : Color.white
     }
 
     static func panelElevated(_ scheme: ColorScheme) -> Color {
