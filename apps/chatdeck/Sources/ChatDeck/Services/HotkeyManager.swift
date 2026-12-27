@@ -174,10 +174,12 @@ final class HotkeyManager {
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         guard let numberIndex = digitIndex(for: keyCode) else { return false }
 
-        // Ensure no extra modifiers besides the configured one
+        // Ensure no extra modifiers besides the configured one; fast-exit plain digit keys (e.g. Chinese IME candidate 1..9)
+        // before touching MainActor or SettingsStore.
         let flags = event.flags
         let relevantMask: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
         let activeModifiers = flags.intersection(relevantMask)
+        guard !activeModifiers.isEmpty else { return false }
 
         return MainActor.assumeIsolated {
             let store = SettingsStore.shared

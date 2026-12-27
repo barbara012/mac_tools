@@ -245,6 +245,74 @@ enum AccessibilityHelper {
         isAttributeSettable(window, kAXSizeAttribute)
     }
 
+    /// Fast single-window WindowServer check (~10µs, zero cross-process AX IPC, no full window-list scan).
+    static func isWindowOnScreen(windowID: CGWindowID) -> Bool {
+        guard windowID != 0,
+              let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]],
+              let info = list.first else {
+            return false
+        }
+        return (info[kCGWindowIsOnscreen as String] as? Bool) == true
+    }
+
+    /// Single-pass WindowServer Z-order check verifying `windowID` is on screen, strictly behind
+    /// `anchorWindowID`, and has NO unrelated layer-0 app window sandwiched between them.
+    static func isWindowDirectlyBehind(
+        windowID: CGWindowID,
+        relativeTo anchorWindowID: CGWindowID,
+        anchorOwnerPID: pid_t?
+    ) -> Bool {
+        guard windowID != 0, anchorWindowID != 0,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+
+        let ownPID = getpid()
+        var foundAnchor = false
+
+        for info in list {
+            guard let num = info[kCGWindowNumber as String] as? UInt32 else { continue }
+            if num == anchorWindowID {
+                foundAnchor = true
+                continue
+            }
+            if num == windowID {
+                return foundAnchor
+            }
+            if foundAnchor {
+                let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+                guard layer == 0 else { continue }
+                let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t
+                if ownerPID != ownPID && (anchorOwnerPID == nil || ownerPID != anchorOwnerPID) {
+                    // Another application's normal window sits between anchorWindowID and windowID.
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    /// Returns true if `windowID` (or another normal window belonging to `ownerPID`) is already
+    /// the frontmost layer-0 window on screen, avoiding redundant `AXRaise` / `AXMain` writes.
+    static func isWindowFrontmostLayerZero(windowID: CGWindowID, ownerPID: pid_t) -> Bool {
+        guard windowID != 0,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for info in list {
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            guard layer == 0 else { continue }
+            if (info[kCGWindowNumber as String] as? UInt32) == windowID {
+                return true
+            }
+            if (info[kCGWindowOwnerPID as String] as? pid_t) == ownerPID {
+                continue
+            }
+            return false
+        }
+        return false
+    }
+
     /// Returns the front-to-back WindowServer Z-order index (0 = frontmost) for an on-screen window,
     /// or `nil` if the window is not currently on screen.
     static func windowZOrderIndex(windowID: CGWindowID) -> Int? {

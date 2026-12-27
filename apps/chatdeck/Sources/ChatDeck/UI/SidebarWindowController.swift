@@ -2,8 +2,10 @@ import AppKit
 import SwiftUI
 
 /// Non-activating sleek sidebar panel that attaches cleanly to the left edge of the active chat app.
+/// Never becomes key/main so hovering, clicking, dragging, or reordering can NEVER steal keyboard
+/// focus or IME composition state from WeChat / Telegram / QQ.
 final class SidebarPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     /// Set to true while ChatDeck programmatically aligns the sidebar so macOS doesn't silently clamp it
@@ -114,14 +116,52 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
 
     func updateSizeConstraints() {
         let w = WindowOrchestrator.shared.sidebarWidth
-        panel.minSize = NSSize(width: w, height: AppSettings.minimumHeight)
-        panel.maxSize = NSSize(width: w, height: 10_000)
+        let targetMin = NSSize(width: w, height: AppSettings.minimumHeight)
+        let targetMax = NSSize(width: w, height: 10_000)
+        if panel.minSize != targetMin {
+            panel.minSize = targetMin
+        }
+        if panel.maxSize != targetMax {
+            panel.maxSize = targetMax
+        }
     }
 
-    /// Raises the sidebar directly alongside the active chat app WITHOUT activating ChatDeck or stealing focus.
-    func orderBesideActiveApp() {
+    /// Raises the sidebar directly alongside the active chat app WITHOUT activating ChatDeck,
+    /// stealing keyboard focus, or jumping above the active app's window / IME candidate panel.
+    func orderBesideActiveApp(relativeTo activeWindowID: CGWindowID? = nil, activePID: pid_t? = nil) {
         updateSizeConstraints()
         guard !panel.isMiniaturized else { return }
+
+        if let activeWID = activeWindowID, activeWID != 0 {
+            let panelWID = CGWindowID(max(0, panel.windowNumber))
+            if panel.isVisible,
+               panelWID != 0,
+               AccessibilityHelper.isWindowDirectlyBehind(
+                   windowID: panelWID,
+                   relativeTo: activeWID,
+                   anchorOwnerPID: activePID
+               ) {
+                // Already cleanly stacked immediately behind the active chat window — skip redundant WindowServer call.
+                return
+            }
+
+            panel.order(.below, relativeTo: Int(activeWID))
+
+            // Verify cross-process relative ordering succeeded (handles Spaces/first-show edge cases);
+            // fallback is still focus-safe because `SidebarPanel.canBecomeKey == false`.
+            let postPanelWID = CGWindowID(max(0, panel.windowNumber))
+            if !panel.isVisible
+                || postPanelWID == 0
+                || !AccessibilityHelper.isWindowDirectlyBehind(
+                    windowID: postPanelWID,
+                    relativeTo: activeWID,
+                    anchorOwnerPID: activePID
+                ) {
+                panel.orderFrontRegardless()
+            }
+            return
+        }
+
         panel.orderFrontRegardless()
     }
 

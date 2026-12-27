@@ -2,6 +2,11 @@ import AppKit
 import SwiftUI
 
 final class StageWindow: NSWindow {
+    /// Stage only hosts status/onboarding buttons (no text fields); never steal keyboard focus
+    /// from an active chat app even if shown briefly.
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
     /// Set to true while ChatDeck programmatically aligns the stage window so macOS doesn't silently clamp it
     /// to a different frame than the sidebar near menu bars or multi-monitor seams.
     var isProgrammaticFrameUpdate: Bool = false
