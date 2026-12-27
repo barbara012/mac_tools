@@ -509,5 +509,27 @@ final class CleanLensEngineTests: XCTestCase {
         XCTAssertTrue(script.contains("/usr/bin/xattr -cr '/Applications/CleanLens.app'"))
         XCTAssertTrue(script.contains("/usr/bin/open '/Applications/CleanLens.app'"))
         XCTAssertTrue(script.contains("HAD_BACKUP"))
+
+        // Local signing identity parsing & preservation priority
+        let codesignErr = """
+        Executable=/Applications/CleanLens.app/Contents/MacOS/CleanLens
+        Identifier=com.cleanlens.mac
+        Authority=MacTools Local Signer
+        Signature size=1423
+        """
+        XCTAssertEqual(AppUpdater.parseCodesignAuthority(from: codesignErr), "MacTools Local Signer")
+        XCTAssertNil(AppUpdater.parseCodesignAuthority(from: "Identifier=com.cleanlens.mac\nSignature=adhoc\n"))
+
+        let secOut = """
+          1) B3710B7FF71DC4A7E6230A8F6E7C469FCD1C8A1A "MacTools Local Signer"
+          2) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Expired Cert" (CSSMERR_TP_CERT_EXPIRED)
+          3) 1111111111111111111111111111111111111111 "Custom Local Signer"
+             2 valid identities found
+        """
+        let validIDs = AppUpdater.parseValidSigningIdentities(from: secOut)
+        XCTAssertEqual(validIDs, ["MacTools Local Signer", "Custom Local Signer"])
+        XCTAssertEqual(AppUpdater.selectLocalSigningIdentity(currentAuthority: "Custom Local Signer", validIdentities: validIDs), "Custom Local Signer")
+        XCTAssertEqual(AppUpdater.selectLocalSigningIdentity(currentAuthority: nil, validIdentities: validIDs), "MacTools Local Signer")
+        XCTAssertNil(AppUpdater.selectLocalSigningIdentity(currentAuthority: nil, validIdentities: ["Unrelated Cert"]))
     }
 }

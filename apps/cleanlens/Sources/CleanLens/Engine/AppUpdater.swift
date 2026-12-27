@@ -406,7 +406,8 @@ final class AppUpdater: ObservableObject {
                     mountDir: mountDir,
                     appBundleName: release.appBundle,
                     stagedAppURL: stagedAppURL,
-                    expectedBundleID: expectedBundleID
+                    expectedBundleID: expectedBundleID,
+                    currentBundleURL: Bundle.main.bundleURL
                 )
 
                 // 4. Atomic replace & relaunch
@@ -554,12 +555,60 @@ final class AppUpdater: ObservableObject {
         }
     }
 
-    private static func extractAndVerifyApp(
+    nonisolated static let defaultLocalSigningIdentity = "MacTools Local Signer"
+
+    nonisolated static func parseCodesignAuthority(from output: String) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("Authority=") {
+                let value = String(line.dropFirst("Authority=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func parseValidSigningIdentities(from output: String) -> [String] {
+        var result: [String] = []
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let firstQuote = line.firstIndex(of: "\""),
+                  let lastQuote = line.lastIndex(of: "\""),
+                  firstQuote < lastQuote else {
+                continue
+            }
+            if line.contains("CSSMERR_") { continue }
+            let name = String(line[line.index(after: firstQuote)..<lastQuote]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty && !result.contains(name) {
+                result.append(name)
+            }
+        }
+        return result
+    }
+
+    nonisolated static func selectLocalSigningIdentity(
+        currentAuthority: String?,
+        validIdentities: [String],
+        preferredIdentity: String = defaultLocalSigningIdentity
+    ) -> String? {
+        if let current = currentAuthority?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !current.isEmpty,
+           validIdentities.contains(current) {
+            return current
+        }
+        if validIdentities.contains(preferredIdentity) {
+            return preferredIdentity
+        }
+        return nil
+    }
+
+    private nonisolated static func extractAndVerifyApp(
         dmgURL: URL,
         mountDir: URL,
         appBundleName: String,
         stagedAppURL: URL,
-        expectedBundleID: String?
+        expectedBundleID: String?,
+        currentBundleURL: URL
     ) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -619,12 +668,97 @@ final class AppUpdater: ObservableObject {
                         ])
                     }
                     _ = runSync("/usr/bin/xattr", ["-cr", stagedAppURL.path], timeout: 10)
+
+                    // Preserve local signing identity (e.g. "MacTools Local Signer") when present in Keychain
+                    // so macOS TCC permissions (Full Disk Access, Accessibility, Calendars) survive in-app updates.
+                    let curSig = runSyncOutput("/usr/bin/codesign", ["-dv", "--verbose=2", currentBundleURL.path], timeout: 8)
+                    let curAuthority = parseCodesignAuthority(from: curSig.err)
+                    let secOut = runSyncOutput("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], timeout: 8)
+                    let validIdentities = secOut.code == 0 ? parseValidSigningIdentities(from: secOut.out) : []
+                    if let localIdentity = selectLocalSigningIdentity(
+                        currentAuthority: curAuthority,
+                        validIdentities: validIdentities
+                    ) {
+                        let signRes = runSync("/usr/bin/codesign", ["--force", "--deep", "--sign", localIdentity, stagedAppURL.path], timeout: 30)
+                        let verifyOK = signRes.code == 0
+                            && runSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedAppURL.path], timeout: 20).code == 0
+                        if !verifyOK {
+                            try? fm.removeItem(at: stagedAppURL)
+                            let fallbackCopy = runSync("/usr/bin/ditto", [mountedApp.path, stagedAppURL.path], timeout: 45)
+                            guard fallbackCopy.code == 0 else {
+                                throw NSError(domain: "AppUpdater", code: 2005, userInfo: [
+                                    NSLocalizedDescriptionKey: "恢复新版本应用失败：\(fallbackCopy.err)"
+                                ])
+                            }
+                            _ = runSync("/usr/bin/xattr", ["-cr", stagedAppURL.path], timeout: 10)
+                        }
+                    }
+
                     continuation.resume(returning: ())
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
+    }
+
+    private nonisolated static func runSyncOutput(
+        _ executable: String,
+        _ arguments: [String],
+        timeout: Double
+    ) -> (code: Int32, out: String, err: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = arguments
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+
+        let sem = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in sem.signal() }
+        do {
+            try p.run()
+        } catch {
+            try? outPipe.fileHandleForReading.close()
+            try? outPipe.fileHandleForWriting.close()
+            try? errPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForWriting.close()
+            return (-1, "", error.localizedDescription)
+        }
+
+        final class Box: @unchecked Sendable { var data = Data() }
+        let outBox = Box()
+        let errBox = Box()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        if sem.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            if sem.wait(timeout: .now() + 0.25) == .timedOut && p.isRunning {
+                kill(p.processIdentifier, SIGKILL)
+                _ = sem.wait(timeout: .now() + 0.25)
+            }
+            try? outPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForReading.close()
+            _ = readGroup.wait(timeout: .now() + 0.25)
+            return (-2, "", "执行超时")
+        }
+        _ = readGroup.wait(timeout: .now() + 1.0)
+        try? outPipe.fileHandleForReading.close()
+        try? errPipe.fileHandleForReading.close()
+        let outText = String(data: outBox.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let errText = String(data: errBox.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (p.terminationStatus, outText, errText)
     }
 
     private nonisolated static func runSync(_ executable: String, _ arguments: [String], timeout: Double) -> (code: Int32, err: String) {
