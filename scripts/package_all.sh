@@ -258,7 +258,20 @@ make_dmg() {
     cp "$GUIDE" "$stage/安装与首次打开说明.txt"
 
     echo "==> Creating DMG: $(basename "$out_dmg")"
-    hdiutil create -volname "$vol_name" -srcfolder "$stage" -ov -format UDZO -imagekey zlib-level=9 "$out_dmg"
+    local attempt=1
+    while [ "$attempt" -le 3 ]; do
+        if hdiutil create -volname "$vol_name" -srcfolder "$stage" -ov -format UDZO -imagekey zlib-level=9 "$out_dmg"; then
+            break
+        fi
+        if [ "$attempt" -eq 3 ]; then
+            echo "❌ hdiutil create failed after 3 attempts: $(basename "$out_dmg")" >&2
+            rm -rf "$stage"
+            exit 1
+        fi
+        echo "⚠️  hdiutil create transient failure (attempt $attempt/3), retrying in 3s..."
+        sleep 3
+        attempt=$((attempt + 1))
+    done
     rm -rf "$stage"
 }
 

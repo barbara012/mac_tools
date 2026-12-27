@@ -12,7 +12,7 @@ struct MenuBarView: View {
     @State private var hoveredFooter: String? = nil
     @Namespace private var promptNS
 
-    private var shortPromptTitle: (PromptPreset) -> String = { preset in
+    private func shortPromptTitle(_ preset: PromptPreset) -> String {
         switch preset.id {
         case "accurate": return "精准"
         case "tech": return "技术"
