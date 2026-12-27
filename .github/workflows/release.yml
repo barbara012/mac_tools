@@ -15,6 +15,15 @@ on:
         description: 'Optional tag name to publish a GitHub Release (leave empty for build-only)'
         required: false
         default: ''
+      force_full_build:
+        description: 'Rebuild every app in apps.manifest instead of reusing unchanged DMGs'
+        type: boolean
+        required: false
+        default: false
+      apps:
+        description: 'Optional space-separated app IDs to build (e.g. "chatdeck" or "lunacal snaptrans")'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -29,11 +38,31 @@ jobs:
     runs-on: macos-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for incremental diff)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Setup Go (when any app includes a go.mod)
-        if: hashFiles('apps/**/go.mod') != ''
+      - name: Validate manifest, scripts & installer catalog
+        run: |
+          chmod +x install.sh scripts/package_all.sh scripts/detect_changed_apps.sh scripts/prepare_incremental_ci.sh
+          find apps -path '*/scripts/*' -type f -exec chmod +x {} +
+          bash scripts/package_all.sh --check
+          bash install.sh --list
+
+      - name: Plan incremental build & fetch reusable previous release DMGs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_FORCE_FULL_BUILD: ${{ github.event.inputs.force_full_build }}
+          INPUT_APPS: ${{ github.event.inputs.apps }}
+        run: bash scripts/prepare_incremental_ci.sh
+
+      - name: Setup Go (only when a changed app requires Go)
+        if: steps.plan.outputs.needs_go == 'true' && hashFiles('apps/**/go.mod') != ''
         uses: actions/setup-go@v5
         with:
           go-version-file: apps/iced-americano/core-go/go.mod
@@ -41,6 +70,7 @@ jobs:
           cache-dependency-path: apps/**/go.sum
 
       - name: Show toolchain versions
+        if: steps.plan.outputs.build_count != '0'
         run: |
           sw_vers
           uname -m
@@ -48,19 +78,36 @@ jobs:
           swift --version
           if command -v go >/dev/null 2>&1; then go version; fi
 
-      - name: Validate manifest, scripts & installer catalog
-        run: |
-          chmod +x install.sh scripts/package_all.sh
-          find apps -path '*/scripts/*' -type f -exec chmod +x {} +
-          bash scripts/package_all.sh --check
-          bash install.sh --list
-
-      - name: Build, test & package all apps in apps.manifest
+      - name: Build, test & package changed apps
+        if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
         env:
-          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag }}
-        run: bash scripts/package_all.sh
+          RELEASE_TAG: ${{ steps.plan.outputs.release_tag }}
+          IS_RELEASE: ${{ steps.plan.outputs.is_release }}
+          USE_REUSE_DIR: ${{ steps.plan.outputs.use_reuse_dir }}
+          BUILD_APPS: ${{ steps.plan.outputs.build_apps }}
+          BUILD_COUNT: ${{ steps.plan.outputs.build_count }}
+        run: |
+          if [ "$IS_RELEASE" = "true" ] && [ "$USE_REUSE_DIR" = "true" ]; then
+            if [ "$BUILD_COUNT" = "0" ]; then
+              bash scripts/package_all.sh --reuse-dir prev-release --reuse-all
+            else
+              # shellcheck disable=SC2086
+              bash scripts/package_all.sh --reuse-dir prev-release $BUILD_APPS
+            fi
+          elif [ "$IS_RELEASE" = "true" ]; then
+            bash scripts/package_all.sh
+          else
+            # Non-release push/PR: build & test only changed app(s)
+            # shellcheck disable=SC2086
+            bash scripts/package_all.sh $BUILD_APPS
+          fi
 
-      - name: Verify all generated DMGs
+      - name: Skip compilation on non-app changes
+        if: steps.plan.outputs.is_release != 'true' && steps.plan.outputs.build_count == '0'
+        run: echo "✅ No app source changes detected since base commit; static checks passed."
+
+      - name: Verify generated DMGs
+        if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
         run: |
           for dmg in release-dist/*.dmg; do
             echo "Verifying $dmg..."
@@ -68,6 +115,7 @@ jobs:
           done
 
       - name: Upload build artifacts
+        if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
         uses: actions/upload-artifact@v4
         with:
           name: mac-tools-arm64-installers
@@ -77,13 +125,14 @@ jobs:
             release-dist/SHA256SUMS.txt
             release-dist/versions.json
           retention-days: 30
+          if-no-files-found: ignore
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        if: steps.plan.outputs.is_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag }}
-          name: mac_tools ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag }}
+          tag_name: ${{ steps.plan.outputs.release_tag }}
+          name: mac_tools ${{ steps.plan.outputs.release_tag }}
           body_path: release-dist/RELEASE_NOTES.md
           files: |
             release-dist/*.dmg

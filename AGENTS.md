@@ -89,13 +89,14 @@ bash install.sh --list                       # Verifies new app appears in catal
 bash apps/<id>/scripts/bundle_app.sh         # Runs unit tests, builds, signs & verifies the .app
 ```
 
-### 5. Release Procedure
+### 5. Release Procedure (Incremental CI)
 Always push commits to `main` first, then push the release tag separately so GitHub Actions reliably triggers the Release workflow:
 ```bash
 git push origin main
 git tag -a v1.1.0 -m "Release v1.1.0: add <NewApp>"
 git push origin v1.1.0
 ```
+- **Incremental CI & Release**: `.github/workflows/release.yml` automatically detects which `apps/<id>/` directories changed via `scripts/detect_changed_apps.sh` and `scripts/prepare_incremental_ci.sh`. On release tags, only changed apps are compiled & tested (skipping Go setup if `iced-americano` did not change), while unchanged apps reuse SHA-256 + `hdiutil`-verified `.dmg` assets from the previous GitHub Release so `releases/latest`, `MacTools-arm64.zip`, `SHA256SUMS.txt`, and `versions.json` always stay complete. To force a full rebuild of every app, trigger `workflow_dispatch` with `force_full_build=true`.
 
 ---
 
