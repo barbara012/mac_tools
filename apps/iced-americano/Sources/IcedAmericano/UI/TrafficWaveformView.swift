@@ -3,24 +3,26 @@ import IcedAmericanoCore
 import QuartzCore
 import SwiftUI
 
-/// Zero-SwiftUI-layout CoreAnimation GPU dual-channel telemetry ocean waveform.
-/// Renders directly via `CAShapeLayer` + `CAGradientLayer` inside a lightweight `NSView`
-/// so continuous wave motion NEVER triggers `NSHostingView.layout()`, `AttributeGraph`
-/// dirty propagation, or Liquid Glass `FlexCore` recomputation across the window.
+/// Zero-SwiftUI-layout CoreAnimation GPU dual-channel telemetry waveform.
+/// Driven by native `CADisplayLink` (60fps when focused, 30fps when visible in background,
+/// 0% CPU when hidden/occluded/switched away) with a 1-second phase-locked cubic Bezier
+/// lookahead buffer and De Casteljau tip truncation so the leading-edge orb rides the curve
+/// seamlessly with zero 1Hz jumps.
 struct TrafficWaveformView: NSViewRepresentable {
     let history: [TrafficSample]
     let isActive: Bool
     var isFocused: Bool = true
+    var isDark: Bool = true
     var showGrid: Bool = true
 
     func makeNSView(context: Context) -> WaveformCALayerView {
         let view = WaveformCALayerView()
-        view.configure(history: history, isActive: isActive, isFocused: isFocused, showGrid: showGrid)
+        view.configure(history: history, isActive: isActive, isFocused: isFocused, isDark: isDark, showGrid: showGrid)
         return view
     }
 
     func updateNSView(_ nsView: WaveformCALayerView, context: Context) {
-        nsView.configure(history: history, isActive: isActive, isFocused: isFocused, showGrid: showGrid)
+        nsView.configure(history: history, isActive: isActive, isFocused: isFocused, isDark: isDark, showGrid: showGrid)
     }
 
     static func dismantleNSView(_ nsView: WaveformCALayerView, coordinator: ()) {
@@ -32,14 +34,23 @@ struct TrafficWaveformView: NSViewRepresentable {
 final class WaveformCALayerView: NSView {
     override var isFlipped: Bool { true }
 
-    private let visibleBuckets = 38
+    private let windowSeconds: TimeInterval = 36.0
+    private let lookaheadDelay: TimeInterval = 1.08
+    private let rightOrbInset: CGFloat = 14.0
+
     private var history: [TrafficSample] = []
     private var isActive: Bool = false
     private var isFocused: Bool = true
+    private var isDark: Bool = true
     private var showGrid: Bool = true
     private var lastGridSize: CGSize = .zero
 
-    private nonisolated(unsafe) var frameTimer: DispatchSourceTimer?
+    // Smoothly damped state for C1 glitch-free motion
+    private var smoothedPeak: Double = 64 * 1024
+    private var displayClock: TimeInterval?
+    private var lastFrameWallTime: TimeInterval?
+
+    private nonisolated(unsafe) var displayLink: CADisplayLink?
 
     // CoreAnimation layers
     private let gridLayer = CAShapeLayer()
@@ -58,6 +69,7 @@ final class WaveformCALayerView: NSView {
 
     private let orbHaloLayer = CALayer()
     private let orbCoreLayer = CALayer()
+    private var orbPulseRunning = false
 
     // Disciplined Pro Dark dual-semantic channels: Download = Apple Green, Upload = Warm Amber
     private static let downRGB = (r: CGFloat(0.188), g: CGFloat(0.820), b: CGFloat(0.345))
@@ -76,21 +88,21 @@ final class WaveformCALayerView: NSView {
     }
 
     deinit {
-        frameTimer?.cancel()
-        frameTimer = nil
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            stopTimer()
+            stopDisplayLink()
         }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            syncTimerAndRender()
+            syncAnimationAndRender()
         }
     }
 
@@ -119,18 +131,26 @@ final class WaveformCALayerView: NSView {
     }
 
     func teardown() {
-        stopTimer()
+        stopDisplayLink()
     }
 
-    func configure(history: [TrafficSample], isActive: Bool, isFocused: Bool, showGrid: Bool) {
+    func configure(history: [TrafficSample], isActive: Bool, isFocused: Bool, isDark: Bool, showGrid: Bool) {
+        if history.isEmpty && !self.history.isEmpty {
+            displayClock = nil
+            smoothedPeak = 64 * 1024
+        }
         self.history = history
         self.isActive = isActive
         self.isFocused = isFocused
+        if self.isDark != isDark {
+            self.isDark = isDark
+            applyThemeColors()
+        }
         if self.showGrid != showGrid {
             self.showGrid = showGrid
             gridLayer.isHidden = !showGrid
         }
-        syncTimerAndRender()
+        syncAnimationAndRender()
     }
 
     private func setupLayers() {
@@ -140,7 +160,6 @@ final class WaveformCALayerView: NSView {
 
         // Subtle architectural telemetry horizon hairlines
         gridLayer.fillColor = nil
-        gridLayer.strokeColor = CGColor(red: 1, green: 1, blue: 1, alpha: 0.055)
         gridLayer.lineWidth = 0.75
         gridLayer.lineDashPattern = [3, 5]
         root.addSublayer(gridLayer)
@@ -149,7 +168,7 @@ final class WaveformCALayerView: NSView {
             root: root,
             rgb: Self.upRGB,
             strokeWidth: 1.5,
-            fillTopAlpha: 0.18,
+            fillTopAlpha: 0.16,
             fillGradient: upFillGradient,
             fillMask: upFillMask,
             glowLayer: upGlowLayer,
@@ -161,7 +180,7 @@ final class WaveformCALayerView: NSView {
             root: root,
             rgb: Self.downRGB,
             strokeWidth: 2.3,
-            fillTopAlpha: 0.34,
+            fillTopAlpha: 0.30,
             fillGradient: downFillGradient,
             fillMask: downFillMask,
             glowLayer: downGlowLayer,
@@ -169,18 +188,37 @@ final class WaveformCALayerView: NSView {
             strokeMask: downStrokeMask
         )
 
-        // Leading-edge glowing telemetry pulse orb
+        // Leading-edge glowing telemetry pulse orb (GPU-animated breathing halo)
         orbHaloLayer.bounds = CGRect(x: 0, y: 0, width: 18, height: 18)
         orbHaloLayer.cornerRadius = 9
-        orbHaloLayer.backgroundColor = CGColor(red: Self.downRGB.r, green: Self.downRGB.g, blue: Self.downRGB.b, alpha: 0.28)
+        orbHaloLayer.backgroundColor = CGColor(red: Self.downRGB.r, green: Self.downRGB.g, blue: Self.downRGB.b, alpha: 0.34)
         orbHaloLayer.isHidden = true
         root.addSublayer(orbHaloLayer)
 
-        orbCoreLayer.bounds = CGRect(x: 0, y: 0, width: 7, height: 7)
-        orbCoreLayer.cornerRadius = 3.5
+        orbCoreLayer.bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        orbCoreLayer.cornerRadius = 4
         orbCoreLayer.backgroundColor = CGColor(red: 1, green: 1, blue: 1, alpha: 1.0)
+        orbCoreLayer.borderWidth = 1.6
+        orbCoreLayer.borderColor = CGColor(red: Self.downRGB.r, green: Self.downRGB.g, blue: Self.downRGB.b, alpha: 1.0)
         orbCoreLayer.isHidden = true
         root.addSublayer(orbCoreLayer)
+
+        applyThemeColors()
+    }
+
+    private func applyThemeColors() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gridLayer.strokeColor = isDark
+            ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.055)
+            : CGColor(red: 0, green: 0, blue: 0, alpha: 0.055)
+        orbHaloLayer.backgroundColor = CGColor(
+            red: Self.downRGB.r,
+            green: Self.downRGB.g,
+            blue: Self.downRGB.b,
+            alpha: isDark ? 0.32 : 0.28
+        )
+        CATransaction.commit()
     }
 
     private func configureChannelLayers(
@@ -194,10 +232,9 @@ final class WaveformCALayerView: NSView {
         strokeGradient: CAGradientLayer,
         strokeMask: CAShapeLayer
     ) {
-        // Vertical fill gradient (top -> bottom in flipped coordinates: startPoint y=0, endPoint y=1)
         fillGradient.colors = [
             CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: fillTopAlpha),
-            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: fillTopAlpha * 0.30),
+            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: fillTopAlpha * 0.28),
             CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.0)
         ]
         fillGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
@@ -207,7 +244,6 @@ final class WaveformCALayerView: NSView {
         fillGradient.mask = fillMask
         root.addSublayer(fillGradient)
 
-        // Soft subtle optical halo beneath main wave line
         glowLayer.fillColor = nil
         glowLayer.strokeColor = CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.14)
         glowLayer.lineWidth = strokeWidth * 2.4
@@ -215,9 +251,8 @@ final class WaveformCALayerView: NSView {
         glowLayer.lineJoin = .round
         root.addSublayer(glowLayer)
 
-        // Horizontal stroke gradient (calm emerald / amber taper)
         strokeGradient.colors = [
-            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.35),
+            CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.32),
             CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0.92),
             CGColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
         ]
@@ -248,15 +283,16 @@ final class WaveformCALayerView: NSView {
         gridLayer.path = path
     }
 
-    private func syncTimerAndRender() {
-        // Animate smoothly at 24fps ONLY when window is visible, on Overview tab, AND focused.
-        // When window is visible in the background (unfocused), drop to 0 timer wakeups and redraw
-        // strictly when a new 1Hz traffic sample arrives!
-        let shouldAnimate = isActive && isFocused && window != nil
+    private func syncAnimationAndRender() {
+        // Animate via native CADisplayLink whenever visible on the Overview tab:
+        // 60fps when focused, 30fps when visible in background, 0% CPU when hidden/occluded.
+        let shouldAnimate = isActive && window != nil
         if shouldAnimate {
-            startTimerIfNeeded()
+            startOrUpdateDisplayLink()
+            ensureOrbPulseAnimation(active: true)
         } else {
-            stopTimer()
+            stopDisplayLink()
+            ensureOrbPulseAnimation(active: false)
         }
 
         CATransaction.begin()
@@ -265,98 +301,178 @@ final class WaveformCALayerView: NSView {
         CATransaction.commit()
     }
 
-    private func startTimerIfNeeded() {
-        guard frameTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(flags: [], queue: .main)
-        // 24fps with 8ms leeway lets macOS coalesce wakeups with Apple Silicon efficiency cores (<0.2% CPU)
-        timer.schedule(deadline: .now() + .milliseconds(42), repeating: .milliseconds(42), leeway: .milliseconds(8))
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.isActive, self.isFocused, self.window != nil else {
-                    self?.stopTimer()
-                    return
-                }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                self.renderFrame(now: Date().timeIntervalSinceReferenceDate)
-                CATransaction.commit()
-            }
+    private func startOrUpdateDisplayLink() {
+        let targetFPS: Float = isFocused ? 60 : 30
+        let range = CAFrameRateRange(minimum: 30, maximum: targetFPS, preferred: targetFPS)
+
+        if let link = displayLink {
+            link.preferredFrameRateRange = range
+            return
         }
-        frameTimer = timer
-        timer.resume()
+
+        lastFrameWallTime = Date().timeIntervalSinceReferenceDate
+        let link = self.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        link.preferredFrameRateRange = range
+        link.add(to: .main, forMode: .common)
+        self.displayLink = link
     }
 
-    private func stopTimer() {
-        frameTimer?.cancel()
-        frameTimer = nil
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        lastFrameWallTime = nil
+    }
+
+    private func ensureOrbPulseAnimation(active: Bool) {
+        if active {
+            guard !orbPulseRunning else { return }
+            orbPulseRunning = true
+
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.92
+            scale.toValue = 1.48
+            scale.duration = 1.35
+            scale.autoreverses = true
+            scale.repeatCount = .infinity
+            scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.95
+            fade.toValue = 0.25
+            fade.duration = 1.35
+            fade.autoreverses = true
+            fade.repeatCount = .infinity
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+            orbHaloLayer.add(scale, forKey: "orb.pulse.scale")
+            orbHaloLayer.add(fade, forKey: "orb.pulse.opacity")
+        } else if orbPulseRunning {
+            orbPulseRunning = false
+            orbHaloLayer.removeAnimation(forKey: "orb.pulse.scale")
+            orbHaloLayer.removeAnimation(forKey: "orb.pulse.opacity")
+        }
+    }
+
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+        guard isActive, window != nil else {
+            stopDisplayLink()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        renderFrame(now: Date().timeIntervalSinceReferenceDate)
+        CATransaction.commit()
     }
 
     private func renderFrame(now: TimeInterval) {
         let w = bounds.width
         let h = bounds.height
-        guard w > 12, h > 12 else { return }
+        guard w > 32, h > 16 else { return }
 
-        let totalSlots = visibleBuckets + 2
-        let histCount = history.count
-        let histStart = max(0, histCount - totalSlots)
-        let padCount = max(0, totalSlots - histCount)
-        let latestTime = history.last?.timestamp ?? now
-        let subSecond = (isActive && isFocused) ? min(max(now - latestTime, 0), 1.0) : 0.0
-
-        var peak: Double = 64 * 1024
-        if histStart < histCount {
-            for i in histStart..<histCount {
-                let s = history[i]
-                peak = max(peak, Double(s.downBytesPerSec), Double(s.upBytesPerSec))
-            }
+        let dt: TimeInterval
+        if let prev = lastFrameWallTime {
+            dt = min(max(now - prev, 1.0 / 240.0), 0.1)
+        } else {
+            dt = 1.0 / 60.0
         }
-        peak *= 1.15
+        lastFrameWallTime = now
 
-        let stepX = w / CGFloat(visibleBuckets - 1)
-        let shiftX = CGFloat(subSecond) * stepX
-        let topY = h * 0.10
-        let baseY = h * 0.94
+        let tipX = w - rightOrbInset
+        let pxPerSec = tipX / CGFloat(windowSeconds)
+        let topY = h * 0.12
+        let baseY = h * 0.90
         let spanY = max(baseY - topY, 1)
 
-        var upPts = [CGPoint]()
-        var downPts = [CGPoint]()
-        upPts.reserveCapacity(totalSlots)
-        downPts.reserveCapacity(totalSlots)
-
-        let animateBreath = isActive && isFocused
-        for i in 0..<totalSlots {
-            let downVal: Double
-            let upVal: Double
-            if i < padCount {
-                downVal = 0
-                upVal = 0
+        // Phase-locked continuous display clock sitting ~1.08s behind wall time so both
+        // straddling samples around `tipX` are already known -> C1 continuous 60fps glide!
+        let idealClock = now - lookaheadDelay
+        let viewClock: TimeInterval
+        if let latest = history.last?.timestamp {
+            let clampedTarget = min(idealClock, latest)
+            if let current = displayClock {
+                let stepped = current + dt
+                let drift = clampedTarget - stepped
+                if abs(drift) > 2.5 {
+                    viewClock = clampedTarget
+                } else {
+                    // Gently pull clock to lock phase without visible speed wobbles
+                    viewClock = min(stepped + drift * min(1.0, dt * 3.0), latest)
+                }
             } else {
-                let s = history[histStart + (i - padCount)]
-                downVal = Double(s.downBytesPerSec)
-                upVal = Double(s.upBytesPerSec)
+                viewClock = clampedTarget
             }
+        } else {
+            viewClock = idealClock
+        }
+        displayClock = viewClock
 
-            let x = CGFloat(i) * stepX - shiftX
+        // Smoothly damped Y-axis peak prevents abrupt vertical jumps when spikes enter/exit
+        var targetPeak: Double = 64 * 1024
+        let windowCutoff = viewClock - windowSeconds - 2.0
+        for sample in history where sample.timestamp >= windowCutoff {
+            targetPeak = max(targetPeak, Double(sample.downBytesPerSec), Double(sample.upBytesPerSec))
+        }
+        targetPeak *= 1.15
+        let peakRate = targetPeak > smoothedPeak ? 8.0 : 2.6
+        smoothedPeak += (targetPeak - smoothedPeak) * min(1.0, dt * peakRate)
+        let peak = max(smoothedPeak, 64 * 1024)
 
-            let downNorm = min(max(downVal / peak, 0), 1)
-            let downBreath = animateBreath
-                ? (0.042 + 0.018 * sin(now * 2.3 + Double(i) * 0.45) + 0.008 * cos(now * 1.1 + Double(i) * 0.25))
+        // Build chronological point stream spanning [viewClock - windowSeconds - 2s, viewClock + 2s]
+        let anchorTime = history.last?.timestamp ?? now
+        let earliestSampleTime = history.first?.timestamp ?? anchorTime
+        let leftTimeBound = viewClock - windowSeconds - 2.5
+
+        var rawSamples: [(time: TimeInterval, down: Double, up: Double)] = []
+        rawSamples.reserveCapacity(46)
+
+        // Pad zero baseline points to the left before the first real sample
+        var padT = floor(leftTimeBound)
+        let firstPadEnd = earliestSampleTime - 0.85
+        while padT < firstPadEnd {
+            rawSamples.append((padT, 0, 0))
+            padT += 1.0
+        }
+
+        for s in history where s.timestamp >= leftTimeBound - 1.5 {
+            rawSamples.append((s.timestamp, Double(s.downBytesPerSec), Double(s.upBytesPerSec)))
+        }
+
+        // Ensure at least one point at or ahead of viewClock when starting up
+        if rawSamples.isEmpty {
+            rawSamples.append((viewClock - windowSeconds, 0, 0))
+            rawSamples.append((viewClock, 0, 0))
+        } else if let last = rawSamples.last, last.time < viewClock {
+            rawSamples.append((viewClock, last.down, last.up))
+        }
+
+        var upPts: [CGPoint] = []
+        var downPts: [CGPoint] = []
+        upPts.reserveCapacity(rawSamples.count)
+        downPts.reserveCapacity(rawSamples.count)
+
+        for sample in rawSamples {
+            let x = tipX - CGFloat(viewClock - sample.time) * pxPerSec
+
+            // Continuous wave-phase breath anchored to sample.time (never resets on array shift!)
+            let downNorm = min(max(sample.down / peak, 0), 1)
+            let downBreath = isActive
+                ? (0.045 + 0.016 * sin(now * 2.1 + sample.time * 0.45) + 0.007 * cos(now * 1.05 + sample.time * 0.25))
                 : 0.032
             let downEased = pow(downNorm, 0.68) * (1.0 - downBreath) + downBreath
             downPts.append(CGPoint(x: x, y: baseY - CGFloat(downEased) * spanY))
 
-            let upNorm = min(max(upVal / peak, 0), 1)
-            let upBreath = animateBreath
-                ? (0.042 + 0.018 * sin(now * 2.3 + Double(i) * 0.45 + 1.9) + 0.008 * cos(now * 1.1 + Double(i) * 0.25))
+            let upNorm = min(max(sample.up / peak, 0), 1)
+            let upBreath = isActive
+                ? (0.045 + 0.016 * sin(now * 2.1 + sample.time * 0.45 + 1.9) + 0.007 * cos(now * 1.05 + sample.time * 0.25))
                 : 0.032
             let upEased = pow(upNorm, 0.68) * (1.0 - upBreath) + upBreath
             upPts.append(CGPoint(x: x, y: baseY - CGFloat(upEased) * spanY))
         }
 
-        applyPaths(points: upPts, baseY: h, fillMask: upFillMask, glowLayer: upGlowLayer, strokeMask: upStrokeMask)
-        applyPaths(points: downPts, baseY: h, fillMask: downFillMask, glowLayer: downGlowLayer, strokeMask: downStrokeMask)
+        _ = applyClippedPaths(points: upPts, clipX: tipX, baseY: h, fillMask: upFillMask, glowLayer: upGlowLayer, strokeMask: upStrokeMask)
+        let downTip = applyClippedPaths(points: downPts, clipX: tipX, baseY: h, fillMask: downFillMask, glowLayer: downGlowLayer, strokeMask: downStrokeMask)
 
-        if isActive, let tip = downPts.last(where: { $0.x <= w - 6 }) {
+        if isActive, let tip = downTip {
             orbHaloLayer.isHidden = false
             orbCoreLayer.isHidden = false
             orbHaloLayer.position = tip
@@ -367,42 +483,79 @@ final class WaveformCALayerView: NSView {
         }
     }
 
-    private func applyPaths(
+    /// Builds horizontal-tangent cubic Bezier stroke & fill paths truncated pixel-exactly at `clipX`
+    /// using Newton-Raphson + De Casteljau subdivision, returning the exact leading-edge tip point.
+    private func applyClippedPaths(
         points: [CGPoint],
+        clipX: CGFloat,
         baseY: CGFloat,
         fillMask: CAShapeLayer,
         glowLayer: CAShapeLayer,
         strokeMask: CAShapeLayer
-    ) {
+    ) -> CGPoint? {
         guard points.count >= 2 else {
             fillMask.path = nil
             glowLayer.path = nil
             strokeMask.path = nil
-            return
+            return nil
         }
 
         let strokePath = CGMutablePath()
         strokePath.move(to: points[0])
+        var tipPoint = points[0]
+
         for i in 1..<points.count {
-            let prev = points[i - 1]
-            let curr = points[i]
-            let midX = (prev.x + curr.x) * 0.5
-            strokePath.addCurve(
-                to: curr,
-                control1: CGPoint(x: midX, y: prev.y),
-                control2: CGPoint(x: midX, y: curr.y)
-            )
+            let p0 = points[i - 1]
+            let p1 = points[i]
+            if p0.x >= clipX {
+                break
+            }
+
+            let midX = (p0.x + p1.x) * 0.5
+            let c1 = CGPoint(x: midX, y: p0.y)
+            let c2 = CGPoint(x: midX, y: p1.y)
+
+            if p1.x <= clipX {
+                strokePath.addCurve(to: p1, control1: c1, control2: c2)
+                tipPoint = p1
+            } else {
+                // Solve B_x(t) = clipX where B_x(t) = p0.x + dx * (1.5t - 1.5t^2 + t^3)
+                let dx = max(p1.x - p0.x, 1e-5)
+                let u = Double(min(max((clipX - p0.x) / dx, 0), 1))
+                var t = u
+                for _ in 0..<5 {
+                    let f = 1.5 * t - 1.5 * t * t + t * t * t - u
+                    let df = 1.5 - 3.0 * t + 3.0 * t * t
+                    t = min(max(t - f / max(df, 0.25), 0), 1)
+                }
+                let cgT = CGFloat(t)
+                // De Casteljau subdivision at cgT
+                let q0 = Self.lerp(p0, c1, cgT)
+                let q1 = Self.lerp(c1, c2, cgT)
+                let q2 = Self.lerp(c2, p1, cgT)
+                let r0 = Self.lerp(q0, q1, cgT)
+                let r1 = Self.lerp(q1, q2, cgT)
+                let exactTip = Self.lerp(r0, r1, cgT)
+
+                strokePath.addCurve(to: exactTip, control1: q0, control2: r0)
+                tipPoint = exactTip
+                break
+            }
         }
 
         let fillPath = strokePath.mutableCopy() ?? CGMutablePath()
-        if let last = points.last, let first = points.first {
-            fillPath.addLine(to: CGPoint(x: last.x, y: baseY))
-            fillPath.addLine(to: CGPoint(x: first.x, y: baseY))
-            fillPath.closeSubpath()
-        }
+        fillPath.addLine(to: CGPoint(x: tipPoint.x, y: baseY))
+        fillPath.addLine(to: CGPoint(x: points[0].x, y: baseY))
+        fillPath.closeSubpath()
 
         fillMask.path = fillPath
         glowLayer.path = strokePath
         strokeMask.path = strokePath
+        return tipPoint
+    }
+
+    @inline(__always)
+    private static func lerp(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+        CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
     }
 }

@@ -108,4 +108,10 @@ final class LunaCalTests: XCTestCase {
         print(String(format: "[Benchmark] 12 months (504 lunar+holiday cells) built in %.2f ms (avg %.2f ms/month)", elapsedMs, elapsedMs / 12.0))
         XCTAssertLessThan(elapsedMs, 500.0, "Full year generation should be super fast")
     }
+
+    @MainActor
+    func testISOWeekNumberDoesNotWrapLateDecemberToWeekOne() {
+        let state = CalendarState(initialDate: makeDate(2026, 12, 27), calendar: gregorian)
+        XCTAssertEqual(state.selectedWeekOfYear, 52)
+    }
 }

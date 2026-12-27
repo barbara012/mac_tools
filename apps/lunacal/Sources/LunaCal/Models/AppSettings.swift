@@ -11,9 +11,9 @@ public enum ThemeType: Int, CaseIterable, Identifiable {
     public var id: Int { rawValue }
     public var title: String {
         switch self {
-        case .auto: return "自动"
+        case .auto: return "跟随系统"
         case .light: return "浅色"
-        case .dark: return "深色"
+        case .dark: return "Pro Dark"
         }
     }
 
@@ -42,7 +42,7 @@ public enum BackgroundType: Int, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .translucent: return "半透明"
-        case .solid: return "实色"
+        case .solid: return "实色炭黑"
         }
     }
 }
@@ -54,18 +54,29 @@ public enum AccentColorType: Int, CaseIterable, Identifiable {
 
     public var color: Color {
         switch self {
-        case .red: return .red
-        case .orange: return .orange
-        case .yellow: return .yellow
-        case .green: return .green
-        case .mint: return .mint
-        case .cyan: return .cyan
-        case .blue: return .blue
-        case .purple: return .purple
-        case .indigo: return .indigo
-        case .pink: return .pink
-        case .brown: return .brown
-        case .gray: return .gray
+        case .red: return Color(red: 0.920, green: 0.270, blue: 0.240)
+        case .orange: return Color(red: 0.996, green: 0.608, blue: 0.165)
+        case .yellow: return Color(red: 0.965, green: 0.776, blue: 0.200)
+        case .green: return Color(red: 0.188, green: 0.820, blue: 0.345)
+        case .mint: return Color(red: 0.200, green: 0.780, blue: 0.680)
+        case .cyan: return Color(red: 0.240, green: 0.720, blue: 0.880)
+        case .blue: return Color(red: 0.231, green: 0.510, blue: 0.965)
+        case .purple: return Color(red: 0.640, green: 0.440, blue: 0.940)
+        case .indigo: return Color(red: 0.400, green: 0.450, blue: 0.920)
+        case .pink: return Color(red: 0.930, green: 0.360, blue: 0.560)
+        case .brown: return Color(red: 0.740, green: 0.560, blue: 0.380)
+        case .gray: return Color(red: 0.596, green: 0.596, blue: 0.616)
+        }
+    }
+
+    /// Richer CTA/today tile fill tuned for crisp white foreground legibility.
+    public var fillColor: Color {
+        switch self {
+        case .green: return Color(red: 0.157, green: 0.718, blue: 0.318)
+        case .orange: return Color(red: 0.880, green: 0.510, blue: 0.110)
+        case .yellow: return Color(red: 0.800, green: 0.610, blue: 0.120)
+        case .blue: return Color(red: 0.180, green: 0.440, blue: 0.880)
+        default: return color
         }
     }
 }
@@ -146,7 +157,10 @@ public final class AppSettings {
         }
     }
     public var background: BackgroundType {
-        didSet { defaults.set(background.rawValue, forKey: Keys.background) }
+        didSet {
+            defaults.set(background.rawValue, forKey: Keys.background)
+            NotificationCenter.default.post(name: .lunaMenuBarConfigChanged, object: nil)
+        }
     }
     public var accentColor: AccentColorType {
         didSet { defaults.set(accentColor.rawValue, forKey: Keys.accentColor) }
@@ -211,14 +225,15 @@ public final class AppSettings {
         static let showEventMarker = "LunaCal.showEventMarker"
         static let showEvents = "LunaCal.showEvents"
         static let releaseViewWhenClosed = "LunaCal.releaseViewWhenClosed"
+        static let proDarkMigrationV1 = "LunaCal.proDarkMigrationV1"
     }
 
     private init() {
         let d = UserDefaults.standard
         d.register(defaults: [
-            Keys.theme: ThemeType.auto.rawValue,
-            Keys.background: BackgroundType.translucent.rawValue,
-            Keys.accentColor: AccentColorType.blue.rawValue,
+            Keys.theme: ThemeType.dark.rawValue,
+            Keys.background: BackgroundType.solid.rawValue,
+            Keys.accentColor: AccentColorType.green.rawValue,
             Keys.showIcon: true,
             Keys.iconType: MenuBarIconType.rectangle.rawValue,
             Keys.showDate: true,
@@ -231,9 +246,23 @@ public final class AppSettings {
             Keys.releaseViewWhenClosed: true
         ])
 
-        self.theme = ThemeType(rawValue: d.integer(forKey: Keys.theme)) ?? .auto
-        self.background = BackgroundType(rawValue: d.integer(forKey: Keys.background)) ?? .translucent
-        self.accentColor = AccentColorType(rawValue: d.integer(forKey: Keys.accentColor)) ?? .blue
+        // One-time upgrade from legacy light-vibrancy blue defaults to sculpted Apple Pro Dark
+        if !d.bool(forKey: Keys.proDarkMigrationV1) {
+            if d.object(forKey: Keys.theme) != nil, d.integer(forKey: Keys.theme) == ThemeType.auto.rawValue {
+                d.set(ThemeType.dark.rawValue, forKey: Keys.theme)
+            }
+            if d.object(forKey: Keys.background) != nil, d.integer(forKey: Keys.background) == BackgroundType.translucent.rawValue {
+                d.set(BackgroundType.solid.rawValue, forKey: Keys.background)
+            }
+            if d.object(forKey: Keys.accentColor) != nil, d.integer(forKey: Keys.accentColor) == AccentColorType.blue.rawValue {
+                d.set(AccentColorType.green.rawValue, forKey: Keys.accentColor)
+            }
+            d.set(true, forKey: Keys.proDarkMigrationV1)
+        }
+
+        self.theme = ThemeType(rawValue: d.integer(forKey: Keys.theme)) ?? .dark
+        self.background = BackgroundType(rawValue: d.integer(forKey: Keys.background)) ?? .solid
+        self.accentColor = AccentColorType(rawValue: d.integer(forKey: Keys.accentColor)) ?? .green
         self.showIcon = d.bool(forKey: Keys.showIcon)
         self.iconType = MenuBarIconType(rawValue: d.integer(forKey: Keys.iconType)) ?? .rectangle
         self.showDate = d.bool(forKey: Keys.showDate)

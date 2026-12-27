@@ -167,6 +167,12 @@ public final class CalendarState {
         return Array(symbols[start...]) + Array(symbols[..<start])
     }
 
+    private static let isoWeekCalendar: Calendar = {
+        var cal = Calendar(identifier: .iso8601)
+        cal.timeZone = .autoupdatingCurrent
+        return cal
+    }()
+
     /// Selected date detail metadata (computed on-demand only for the 1 selected day).
     public var selectedLunarInfo: LunarDateInfo {
         holidayEngine.lunarInfo(for: selectedDate)
@@ -176,7 +182,11 @@ public final class CalendarState {
         holidayEngine.holidayName(for: selectedDate, dayKey: selectedDayKey, lunar: selectedLunarInfo)
     }
 
+    public var selectedStatutoryStatus: StatutoryDayStatus {
+        holidayEngine.statutoryStatus(for: selectedDayKey)
+    }
+
     public var selectedWeekOfYear: Int {
-        calendar.component(.weekOfYear, from: selectedDate)
+        Self.isoWeekCalendar.component(.weekOfYear, from: selectedDate)
     }
 }

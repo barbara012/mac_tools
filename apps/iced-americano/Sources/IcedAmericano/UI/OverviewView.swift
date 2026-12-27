@@ -569,12 +569,14 @@ struct OverviewView: View {
 private struct HorizonWaveformLeaf: View {
     let state: AppState
     let isActiveTab: Bool
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         TrafficWaveformView(
             history: state.trafficHistory,
             isActive: state.isRunning && state.isDashboardVisible && isActiveTab,
-            isFocused: state.isDashboardFocused
+            isFocused: state.isDashboardFocused,
+            isDark: scheme == .dark
         )
     }
 }

@@ -185,6 +185,7 @@ public struct EventEditorView: View {
 
                 Button("保存") { performSave() }
                     .buttonStyle(.borderedProminent)
+                    .tint(AppSettings.shared.accentColor.fillColor)
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
             }

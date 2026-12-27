@@ -28,7 +28,7 @@ public struct GeneralSettingsView: View {
                 LabeledContent("日历访问权限") {
                     if eventStore.hasCalendarAccess {
                         Label("已授权", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(LunaTheme.safeGreen)
                     } else {
                         HStack(spacing: 6) {
                             Button("请求授权") {
@@ -44,7 +44,7 @@ public struct GeneralSettingsView: View {
                 LabeledContent("提醒事项访问权限") {
                     if eventStore.hasReminderAccess {
                         Label("已授权", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(LunaTheme.safeGreen)
                     } else {
                         HStack(spacing: 6) {
                             Button("请求授权") {
@@ -85,10 +85,10 @@ private struct HotKeyRecorderControl: View {
                     .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isRecording ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07))
+                            .fill(isRecording ? LunaTheme.safeGreen.opacity(0.18) : Color.primary.opacity(0.07))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: 1)
+                                    .strokeBorder(isRecording ? LunaTheme.safeGreen : Color.primary.opacity(0.14), lineWidth: 1)
                             )
                     )
             }
@@ -244,14 +244,15 @@ public struct CalendarSettingsView: View {
 // MARK: - About Settings
 
 public struct AboutSettingsView: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject private var updater = AppDelegate.updater
 
     public init() {}
 
     private var versionString: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        return "版本 \(short) (\(build))"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
+        return "v\(short) (\(build))"
     }
 
     public var body: some View {
@@ -259,37 +260,59 @@ public struct AboutSettingsView: View {
             if let appIcon = NSApplication.shared.applicationIconImage {
                 Image(nsImage: appIcon)
                     .resizable()
-                    .frame(width: 72, height: 72)
+                    .frame(width: 68, height: 68)
             }
 
-            Text("LunaCal")
-                .font(.system(size: 20, weight: .bold))
+            VStack(spacing: 4) {
+                Text("LunaCal")
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .foregroundStyle(LunaTheme.textPrimary(scheme))
 
-            Text(versionString)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                Text(versionString)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(LunaTheme.textSecondary(scheme))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(LunaTheme.recessed(scheme)))
+            }
 
-            Text("轻量级原生 macOS 菜单栏农历、节假日与日程提醒工具。\n采用全异步按月批量缓存 + @Observable 细粒度更新，零主线程阻塞。")
+            Text("超轻量原生 macOS 菜单栏农历、节假日与日程提醒工具。\n全异步按月批量缓存 + Apple Pro Dark 视觉设计。")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(LunaTheme.textSecondary(scheme))
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 28)
 
             if let release = updater.status.availableRelease {
-                Button("发现新版本 \(release.displayVersion) · 一键更新") {
+                Button {
                     updater.presentUpdateWindow()
+                } label: {
+                    Text("发现新版本 \(release.displayVersion) · 一键更新")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(LunaTheme.safeGreenFill))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0.157, green: 0.718, blue: 0.318))
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
                 .padding(.top, 4)
             } else {
-                Button(updater.status == .checking ? "正在检查更新…" : "检查更新…") {
+                Button {
                     updater.checkForUpdates(manual: true, openWindow: true)
+                } label: {
+                    Text(updater.status == .checking ? "正在检查更新…" : "检查更新")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LunaTheme.textPrimary(scheme))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(LunaTheme.recessed(scheme)))
                 }
+                .buttonStyle(LunaTactileButtonStyle(scale: 0.95))
                 .disabled(updater.status.isBusy)
                 .padding(.top, 4)
             }
         }
-        .frame(width: 440, height: 270)
+        .frame(width: 452, height: 280)
+        .background(LunaTheme.canvas(scheme).ignoresSafeArea())
     }
 }

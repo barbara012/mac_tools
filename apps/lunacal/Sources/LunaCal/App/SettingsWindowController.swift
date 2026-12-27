@@ -6,15 +6,16 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     public static let shared = SettingsWindowController()
 
     private let tabViewController = NSTabViewController()
+    private var themeObserver: NSObjectProtocol?
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 320),
+            contentRect: NSRect(x: 0, y: 0, width: 452, height: 340),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "偏好设置"
+        window.title = "LunaCal 偏好设置"
         window.isReleasedWhenClosed = false
         window.center()
 
@@ -28,6 +29,21 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         tabViewController.addTabViewItem(makeTab(title: "关于", symbol: "info.circle", view: AboutSettingsView()))
 
         window.contentViewController = tabViewController
+        applyThemeAppearance()
+
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: .lunaMenuBarConfigChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.applyThemeAppearance()
+            }
+        }
+    }
+
+    private func applyThemeAppearance() {
+        window?.appearance = AppSettings.shared.theme.nsAppearance
     }
 
     @available(*, unavailable)
@@ -44,11 +60,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     public func show() {
-        if let appearance = AppSettings.shared.theme.nsAppearance {
-            window?.appearance = appearance
-        } else {
-            window?.appearance = nil
-        }
+        applyThemeAppearance()
         window?.center()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
