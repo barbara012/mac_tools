@@ -218,6 +218,10 @@ final class AppUpdater: ObservableObject {
             lines.append("  /bin/sleep 0.15")
             lines.append("  i=$((i + 1))")
             lines.append("done")
+            lines.append("if /bin/kill -0 \(pid) 2>/dev/null; then")
+            lines.append("  /bin/kill -TERM \(pid) 2>/dev/null || true")
+            lines.append("  /bin/sleep 0.4")
+            lines.append("fi")
         }
         lines.append("HAD_BACKUP=0")
         lines.append("if [ -e \(qTarget) ]; then")
@@ -240,12 +244,14 @@ final class AppUpdater: ObservableObject {
             lines.append("/usr/bin/open \(qTarget)")
         }
         lines.append("/bin/rm -rf \(qWork) 2>/dev/null || true")
+        lines.append("if [ -e \(qWork) ]; then /bin/sleep 1; /bin/rm -rf \(qWork) 2>/dev/null || true; fi")
         return lines.joined(separator: "\n") + "\n"
     }
 
     // MARK: - Background & Manual Version Check
 
     func scheduleAutomaticCheck() {
+        cleanupStaleUpdateDirectories()
         let lastTs = UserDefaults.standard.double(forKey: lastCheckDefaultsKey)
         let now = Date().timeIntervalSince1970
         guard now - lastTs >= 24 * 3600 else { return }
@@ -445,7 +451,7 @@ final class AppUpdater: ObservableObject {
                     try launcher.run()
 
                     try? await Task.sleep(nanoseconds: 180_000_000)
-                    NSApp.terminate(nil)
+                    self.terminateForUpdateRelaunch()
                 } else {
                     // Multi-user / root-owned /Applications fallback: single native Touch ID / Admin prompt
                     self.status = .installing(release, detail: "请在系统弹窗中授权替换 /Applications 应用...")
@@ -495,11 +501,48 @@ final class AppUpdater: ObservableObject {
                     relaunch.arguments = ["-n", targetURL.path]
                     try? relaunch.run()
                     try? await Task.sleep(nanoseconds: 250_000_000)
-                    NSApp.terminate(nil)
+                    self.terminateForUpdateRelaunch()
                 }
             } catch {
                 try? fm.removeItem(at: workDir)
                 self.status = .failed(error.localizedDescription, release: release, releaseURL: releaseURL)
+            }
+        }
+    }
+
+    /// Dismisses any attached modal sheets (which otherwise block `NSApp.terminate(nil)` on macOS)
+    /// and guarantees process exit so the helper script can swap and relaunch the updated bundle cleanly.
+    private func terminateForUpdateRelaunch() {
+        showUpdateSheet = false
+        for win in NSApp.windows {
+            if let sheet = win.attachedSheet {
+                win.endSheet(sheet)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            NSApp.terminate(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            Darwin.exit(0)
+        }
+    }
+
+    private func cleanupStaleUpdateDirectories() {
+        let prefix = "MacToolsUpdate-\(appID)-"
+        let tmpDir = FileManager.default.temporaryDirectory
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(
+                at: tmpDir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: []
+            ) else { return }
+            let cutoff = Date().addingTimeInterval(-3600)
+            for item in items where item.lastPathComponent.hasPrefix(prefix) {
+                let mod = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if mod < cutoff {
+                    try? fm.removeItem(at: item)
+                }
             }
         }
     }
@@ -618,6 +661,7 @@ final class AppUpdater: ObservableObject {
                     if mounted {
                         _ = runSync("/usr/bin/hdiutil", ["detach", mountDir.path, "-force", "-quiet"], timeout: 15)
                     }
+                    try? fm.removeItem(at: mountDir)
                 }
 
                 do {

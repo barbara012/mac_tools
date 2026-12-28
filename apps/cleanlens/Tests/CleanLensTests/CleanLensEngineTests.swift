@@ -509,6 +509,8 @@ final class CleanLensEngineTests: XCTestCase {
         XCTAssertTrue(script.contains("/usr/bin/xattr -cr '/Applications/CleanLens.app'"))
         XCTAssertTrue(script.contains("/usr/bin/open '/Applications/CleanLens.app'"))
         XCTAssertTrue(script.contains("HAD_BACKUP"))
+        XCTAssertTrue(script.contains("/bin/kill -TERM 99999"))
+        XCTAssertTrue(script.contains("/bin/sleep 1; /bin/rm -rf '/tmp/work'"))
 
         // Local signing identity parsing & preservation priority
         let codesignErr = """
