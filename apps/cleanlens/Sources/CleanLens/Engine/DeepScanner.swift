@@ -156,7 +156,9 @@ struct DeepScanner: Sendable {
             ("CocoaPods 缓存", "Library/Caches/CocoaPods", "iOS CocoaPods 依赖包缓存", .safe, .deleteContents),
             ("Cargo 注册表缓存", ".cargo/registry/cache", "Rust crate 压缩包缓存", .developer, .deleteContents),
             ("Go 模块下载缓存", "go/pkg/mod/cache", "Go 语言依赖下载缓存", .developer, .deleteContents),
-            ("Maven 本地仓库缓存", ".m2/repository", "Java Maven 依赖包仓库", .developer, .deleteContents)
+            ("Maven 本地仓库缓存", ".m2/repository", "Java Maven 依赖包仓库", .developer, .deleteContents),
+            ("Codex 历史 Worktrees 工作副本", ".codex/worktrees", "历史 AI 任务遗留的 Git 工作副本，请确认无未提交改动后再清理", .caution, .deleteContents),
+            ("Codex 历史会话归档", ".codex/sessions", "历史 AI 对话会话记录，若无需回顾旧会话可清理", .caution, .deleteContents)
         ]
 
         for t in fixedTargets {
@@ -841,7 +843,8 @@ struct DeepScanner: Sendable {
     func scanInstallersAndArchives() async -> [LargeFileItem] {
         let targets = [
             homeURL.appendingPathComponent("Downloads").path,
-            homeURL.appendingPathComponent("Desktop").path
+            homeURL.appendingPathComponent("Desktop").path,
+            homeURL.appendingPathComponent("Library/Parallels/Downloads").path
         ]
         return await Task.detached(priority: .userInitiated) {
             Self.scanInstallersPOSIX(rootPaths: targets)
@@ -954,7 +957,7 @@ struct DeepScanner: Sendable {
             return .installer
         case "mp4", "mov", "mkv", "avi", "webm", "m4v", "prores", "wav", "flac":
             return .video
-        case "iso", "img", "nsp", "xci", "cia", "wbfs", "vmdk", "qcow2", "raw":
+        case "iso", "img", "nsp", "xci", "cia", "wbfs", "vmdk", "qcow2", "raw", "hds", "vdi", "vhd", "vhdx":
             return .diskImage
         default:
             return .other

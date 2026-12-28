@@ -532,4 +532,68 @@ final class CleanLensEngineTests: XCTestCase {
         XCTAssertEqual(AppUpdater.selectLocalSigningIdentity(currentAuthority: nil, validIdentities: validIDs), "MacTools Local Signer")
         XCTAssertNil(AppUpdater.selectLocalSigningIdentity(currentAuthority: nil, validIdentities: ["Unrelated Cert"]))
     }
+
+    // MARK: - 12. AssetsV2 Exclusion, Simulator Physical Sizing & Space Cache Consistency
+
+    @MainActor
+    func testAssetsV2ExclusionAndSpaceCacheConsistency() throws {
+        let tmp = try makeTempDir("assets-v2")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let fm = FileManager.default
+
+        let simDir = tmp.appendingPathComponent("com_apple_MobileAsset_iOSSimulatorRuntime", isDirectory: true)
+        let siriDir = tmp.appendingPathComponent("com_apple_MobileAsset_UAF_Siri", isDirectory: true)
+        let emptyLegacy = tmp.appendingPathComponent("LegacyImages", isDirectory: true)
+        try fm.createDirectory(at: simDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siriDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: emptyLegacy, withIntermediateDirectories: true)
+
+        let simBlob = simDir.appendingPathComponent("runtime.dmg")
+        let siriBlob = siriDir.appendingPathComponent("model.bin")
+        try Data(repeating: 0x11, count: 131_072).write(to: simBlob)
+        try Data(repeating: 0x22, count: 65_536).write(to: siriBlob)
+
+        let simInfo = SystemDataProbes.measureSimulatorRuntimesPhysical(
+            assetsV2Root: tmp,
+            legacyImagesDir: emptyLegacy,
+            mountedVolumesDir: emptyLegacy
+        )
+        let otherAssets = FastDiskSizer.measureExcludingTopLevelChildren(
+            at: tmp,
+            excludingNames: ["com_apple_MobileAsset_iOSSimulatorRuntime"]
+        )
+        let simExact = FastDiskSizer.measure(url: simBlob).bytes
+        let siriExact = FastDiskSizer.measure(url: siriBlob).bytes
+        XCTAssertEqual(simInfo.bytes, simExact)
+        XCTAssertEqual(otherAssets.bytes, siriExact, "AssetsV2 scan must exclude Simulator runtime to prevent double-counting!")
+
+        // Space cache compaction caps oversized directories (e.g. 5000 WeChat images -> 150 nodes)
+        let now = Date()
+        let old = now.addingTimeInterval(-3600)
+        let mockRoot = "/tmp/cleanlens-mock-home"
+        let manyNodes = (0..<300).map { i in
+            SpaceNode(id: "\(mockRoot)/dir/\(i)", name: "f\(i)", path: "\(mockRoot)/dir/\(i)", sizeBytes: Int64(1000 - i), isDirectory: false, modifiedDate: now)
+        }
+        var cache: [String: CachedSpaceDirectory] = [
+            mockRoot: CachedSpaceDirectory(path: mockRoot, updatedAt: now, nodes: []),
+            "\(mockRoot)/Library": CachedSpaceDirectory(path: "\(mockRoot)/Library", updatedAt: old, nodes: manyNodes),
+            "\(mockRoot)/Library/Containers": CachedSpaceDirectory(path: "\(mockRoot)/Library/Containers", updatedAt: old, nodes: []),
+            "\(mockRoot)/Downloads": CachedSpaceDirectory(path: "\(mockRoot)/Downloads", updatedAt: old, nodes: [])
+        ]
+
+        // Ancestor is newer than descendant -> child must be detected as stale!
+        XCTAssertTrue(AppState.hasNewerAncestorCache(in: cache, for: "\(mockRoot)/Library/Containers", entryUpdatedAt: old))
+        XCTAssertFalse(AppState.hasNewerAncestorCache(in: cache, for: "\(mockRoot)/Library/Containers", entryUpdatedAt: now))
+
+        // Compacting bounds per-directory node count cleanly
+        let compacted = AppState.compactSpaceCacheEntries(cache, maxDirectories: 40, maxNodesPerDirectory: 150)
+        let libEntry = try XCTUnwrap(compacted.first(where: { $0.path == "\(mockRoot)/Library" }))
+        XCTAssertEqual(libEntry.nodes.count, 150)
+
+        // Refreshing Library invalidates its descendants without touching siblings like Downloads
+        AppState.invalidateDescendantCaches(in: &cache, under: "\(mockRoot)/Library")
+        XCTAssertNil(cache["\(mockRoot)/Library/Containers"])
+        XCTAssertNotNil(cache["\(mockRoot)/Library"])
+        XCTAssertNotNil(cache["\(mockRoot)/Downloads"])
+    }
 }

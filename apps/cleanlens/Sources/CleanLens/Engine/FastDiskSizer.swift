@@ -343,4 +343,47 @@ enum FastDiskSizer {
         guard lstat(path, &st) == 0 else { return nil }
         return st.st_dev
     }
+
+    /// Returns the actual used bytes of a separately mounted child filesystem (e.g. a mounted
+    /// CoreSimulator runtime APFS volume) via `statfs(2)` in ~0.01ms without traversing files.
+    static func mountedVolumeUsedBytes(at path: String, parentDeviceID: dev_t) -> Int64? {
+        guard let childDev = deviceID(path: path), childDev != parentDeviceID else {
+            return nil
+        }
+        var sfs = statfs()
+        guard statfs(path, &sfs) == 0 else { return nil }
+        let usedBlocks = sfs.f_blocks > sfs.f_bfree ? (sfs.f_blocks - sfs.f_bfree) : 0
+        let bytes = Int64(usedBlocks) * Int64(sfs.f_bsize)
+        return bytes > 0 ? bytes : nil
+    }
+
+    /// Measures direct children of a directory while excluding specific top-level child names
+    /// (used e.g. to unpack `/System/Volumes/Data/System/Library/AssetsV2` without double-counting
+    /// `com_apple_MobileAsset_iOSSimulatorRuntime`).
+    static func measureExcludingTopLevelChildren(
+        at dirURL: URL,
+        excludingNames: Set<String>,
+        isCancelled: (() -> Bool)? = nil
+    ) -> Stats {
+        guard isRealDirectory(path: dirURL.path),
+              let children = try? FileManager.default.contentsOfDirectory(
+                  at: dirURL,
+                  includingPropertiesForKeys: nil,
+                  options: []
+              ) else {
+            return Stats(bytes: 0, files: 0)
+        }
+
+        var totalBytes: Int64 = 0
+        var totalFiles = 0
+        for child in children {
+            if let check = isCancelled, check() { break }
+            if excludingNames.contains(child.lastPathComponent) { continue }
+            if isSymbolicLink(path: child.path) { continue }
+            let st = measure(url: child, isCancelled: isCancelled)
+            totalBytes += st.bytes
+            totalFiles += st.files
+        }
+        return Stats(bytes: totalBytes, files: totalFiles)
+    }
 }

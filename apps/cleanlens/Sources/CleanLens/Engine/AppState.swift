@@ -40,6 +40,7 @@ final class AppState: ObservableObject {
     @Published var largeFiles: [LargeFileItem] = []
     @Published var isScanningLargeFiles: Bool = false
     @Published var largeFileThresholdMB: Int = 100
+    @Published var includeLibraryInLargeFiles: Bool = false
     @Published var hasScannedLargeFiles: Bool = false
 
     // Installers
@@ -510,6 +511,54 @@ final class AppState: ObservableObject {
 
     // MARK: - Space Lens (Instant Cache + Live Streaming + 2-Level Pre-Warm)
 
+    /// Caps serialized nodes per directory so `space_cache.json` stays compact (< 150 KB instead of 15+ MB
+    /// when a folder contains tens of thousands of tiny files like WeChat images).
+    nonisolated static let maxPersistedNodesPerDirectory = 150
+    nonisolated static let spaceCacheFreshTTL: TimeInterval = 180
+
+    nonisolated static func compactSpaceCacheEntries(
+        _ cache: [String: CachedSpaceDirectory],
+        maxDirectories: Int = 40,
+        maxNodesPerDirectory: Int = maxPersistedNodesPerDirectory
+    ) -> [CachedSpaceDirectory] {
+        cache.values
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(maxDirectories)
+            .map { entry in
+                CachedSpaceDirectory(
+                    path: entry.path,
+                    updatedAt: entry.updatedAt,
+                    nodes: Array(entry.nodes.prefix(maxNodesPerDirectory))
+                )
+            }
+    }
+
+    nonisolated static func invalidateDescendantCaches(in cache: inout [String: CachedSpaceDirectory], under rootPath: String) {
+        let prefix = rootPath == "/" ? "/" : (rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
+        let keysToRemove = cache.keys.filter { key in
+            key != rootPath && key.hasPrefix(prefix)
+        }
+        for key in keysToRemove {
+            cache.removeValue(forKey: key)
+        }
+    }
+
+    nonisolated static func hasNewerAncestorCache(in cache: [String: CachedSpaceDirectory], for path: String, entryUpdatedAt: Date) -> Bool {
+        var cursor = URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL.path
+        var guardDepth = 0
+        while guardDepth < 16 {
+            guardDepth += 1
+            if let ancestor = cache[cursor], ancestor.updatedAt > entryUpdatedAt.addingTimeInterval(2.0) {
+                return true
+            }
+            if cursor == "/" || cursor.isEmpty { break }
+            let next = URL(fileURLWithPath: cursor).deletingLastPathComponent().standardizedFileURL.path
+            if next == cursor { break }
+            cursor = next
+        }
+        return false
+    }
+
     private var spaceCacheFileURL: URL {
         let dir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/CleanLens")
@@ -530,11 +579,7 @@ final class AppState: ObservableObject {
     }
 
     private func persistSpaceCache() {
-        // Keep most recent 40 scanned directories to keep cache file ultra-tiny (< 100 KB)
-        let entries = spaceCache.values
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .prefix(40)
-        let list = Array(entries)
+        let list = Self.compactSpaceCacheEntries(spaceCache)
         let dest = spaceCacheFileURL
         Task.detached(priority: .utility) {
             if let data = try? JSONEncoder().encode(list) {
@@ -558,20 +603,24 @@ final class AppState: ObservableObject {
             spaceLensPath = target
         }
 
-        // 1. Instant 0ms load from persistent cache!
+        // Clear stale descendant entries when refreshing a parent directory so parent/child sums never diverge!
+        if forceRefresh {
+            Self.invalidateDescendantCaches(in: &spaceCache, under: key)
+        }
+
+        // 1. Instant 0ms load from persistent cache (auto-refreshes if older than TTL or older than parent scan!)
         if let cached = spaceCache[key] {
+            let parentIsNewer = Self.hasNewerAncestorCache(in: spaceCache, for: key, entryUpdatedAt: cached.updatedAt)
             if !silentBackground {
                 spaceNodes = cached.nodes
                 spaceCacheUpdatedAt = cached.updatedAt
             }
-            if !forceRefresh {
-                // If cached recently (< 10 minutes), no need to rescan at all!
-                if Date().timeIntervalSince(cached.updatedAt) < 600 {
+            if !forceRefresh && !parentIsNewer {
+                if Date().timeIntervalSince(cached.updatedAt) < Self.spaceCacheFreshTTL {
                     isScanningSpace = false
                     spaceScanProgressText = ""
                     return
                 }
-                // If older than 10 minutes, keep showing cached bubbles immediately and refresh quietly in background!
             }
         } else if !silentBackground {
             spaceNodes = []
@@ -631,9 +680,10 @@ final class AppState: ObservableObject {
         guard !isScanningLargeFiles else { return }
         isScanningLargeFiles = true
         let threshold = largeFileThresholdMB
+        let includeLib = includeLibraryInLargeFiles
         Task { [weak self] in
             guard let self else { return }
-            let files = await self.scanner.scanLargeFiles(thresholdMB: threshold)
+            let files = await self.scanner.scanLargeFiles(thresholdMB: threshold, includeLibrary: includeLib)
             self.largeFiles = files
             self.hasScannedLargeFiles = true
             self.isScanningLargeFiles = false

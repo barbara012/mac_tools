@@ -73,9 +73,14 @@ private struct MenuBarPopoverContent: View {
                             }
                         }
                         .frame(height: 4.5)
-                        Text("共 \(ByteFmt.compactGB(state.diskStatus.totalBytes))")
+                        Text(
+                            state.diskStatus.purgeableBytes >= 500 * 1024 * 1024
+                                ? "含 \(ByteFmt.compactGB(state.diskStatus.purgeableBytes)) 可清除 · 共 \(ByteFmt.compactGB(state.diskStatus.totalBytes))"
+                                : "共 \(ByteFmt.compactGB(state.diskStatus.totalBytes))"
+                        )
                             .font(.system(size: 9.5))
                             .foregroundStyle(ProDark.textTertiary)
+                            .lineLimit(1)
                     }
                     .padding(11)
                     .frame(maxWidth: .infinity, alignment: .leading)

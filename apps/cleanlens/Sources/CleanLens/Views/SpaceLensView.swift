@@ -190,6 +190,27 @@ struct SpaceLensView: View {
                     .buttonStyle(.plain)
                     .disabled(state.isScanningSpace)
                 } else {
+                    Button {
+                        SoundCue.playTick()
+                        state.includeLibraryInLargeFiles.toggle()
+                        state.scanLargeFilesNow()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: state.includeLibraryInLargeFiles ? "checkmark.circle.fill" : "circle")
+                                .font(.caption)
+                                .foregroundStyle(state.includeLibraryInLargeFiles ? ProDark.safeGreen : ProDark.textTertiary)
+                            Text("含资源库")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(state.includeLibraryInLargeFiles ? ProDark.textPrimary : ProDark.textSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(Capsule().fill(state.includeLibraryInLargeFiles ? ProDark.controlActive : Color.white.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.isScanningLargeFiles)
+                    .help("开启后一并扫描 ~/Library 内的超大文件（如 Docker.raw、微信大视频、虚拟机 ISO 镜像等）")
+
                     Picker("阈值", selection: $state.largeFileThresholdMB) {
                         Text("≥ 50 MB").tag(50)
                         Text("≥ 100 MB").tag(100)
@@ -256,6 +277,7 @@ struct SpaceLensView: View {
             ("主目录", home),
             ("下载", home.appendingPathComponent("Downloads")),
             ("资源库", home.appendingPathComponent("Library")),
+            ("系统资源库", URL(fileURLWithPath: "/Library")),
             ("应用程序", URL(fileURLWithPath: "/Applications"))
         ]
 
@@ -324,6 +346,7 @@ struct SpaceLensView: View {
                     .font(.caption.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(ProDark.textPrimary)
+                    .help("按各目录 APFS 物理占用统计；若含 Git Worktree 等写时复制克隆，多目录合计可能大于磁盘实占")
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 12)

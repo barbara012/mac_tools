@@ -164,7 +164,8 @@ enum SystemDataProbes {
             ("Swift Package Manager 缓存", "Library/Caches/org.swift.swiftpm", "SwiftPM 源码包与仓库缓存", .safe, 5 * 1024 * 1024),
             ("SwiftPM 共享缓存", "Library/org.swift.swiftpm", "SwiftPM 持久化依赖缓存", .developer, 10 * 1024 * 1024),
             ("Playwright 浏览器内核缓存", "Library/Caches/ms-playwright", "自动化测试下载的 Chromium/WebKit 内核", .safe, 20 * 1024 * 1024),
-            ("Cypress 测试浏览器缓存", "Library/Caches/Cypress", "Cypress 前端端到端测试运行缓存", .safe, 20 * 1024 * 1024)
+            ("Cypress 测试浏览器缓存", "Library/Caches/Cypress", "Cypress 前端端到端测试运行缓存", .safe, 20 * 1024 * 1024),
+            ("Parallels 虚拟机系统安装镜像缓存", "Library/Parallels/Downloads", "Parallels 自动下载的 Windows/Linux 系统 ISO 镜像，系统装完后通常可安全删除", .caution, 50 * 1024 * 1024)
         ]
         for (name, rel, desc, risk, minBytes) in cleanableTargets {
             let url = homeURL.appendingPathComponent(rel)
@@ -210,9 +211,54 @@ enum SystemDataProbes {
         }
 
         // 2c. Read-only System Data heavy hitters (explain why macOS "System Data" is huge without risking data loss!)
+        let assetsV2Root = resolveAssetsV2Root()
+        let simulatorRuntimeAssetName = "com_apple_MobileAsset_iOSSimulatorRuntime"
+
+        // iOS / watchOS Simulator Runtimes: measure actual physical backing images on disk
+        // (AssetsV2 compressed DMG + legacy CoreSimulator/Images), with statfs fallback on mounted Volumes
+        // so XDEV never silently reports 0 B and physical SSD usage is never double-counted!
+        let simRuntimeInfo = measureSimulatorRuntimesPhysical(assetsV2Root: assetsV2Root)
+        if simRuntimeInfo.bytes >= 200 * 1024 * 1024 {
+            items.append(JunkItem(
+                id: "report:coresimulator-runtimes",
+                name: "CoreSimulator 系统运行时镜像",
+                detail: "\(simRuntimeInfo.detail) · \(simRuntimeInfo.files) 个文件",
+                path: simRuntimeInfo.primaryPath,
+                category: .systemData,
+                risk: .reportOnly,
+                sizeBytes: simRuntimeInfo.bytes,
+                fileCount: simRuntimeInfo.files,
+                actionKind: .reportOnly,
+                isSelected: false
+            ))
+        }
+
+        // macOS System Assets (AssetsV2 excluding iOS Simulator Runtime already reported above)
+        if let assetsRoot = assetsV2Root {
+            let assetsStats = FastDiskSizer.measureExcludingTopLevelChildren(
+                at: assetsRoot,
+                excludingNames: [simulatorRuntimeAssetName],
+                isCancelled: { Task.isCancelled }
+            )
+            if assetsStats.bytes >= 200 * 1024 * 1024 {
+                items.append(JunkItem(
+                    id: "report:\(assetsRoot.path)",
+                    name: "macOS 系统模型与扩展资产 (AssetsV2)",
+                    detail: "Siri / Apple Intelligence 语音语言模型、Metal 工具链与开发文档等系统资产，仅透视展示 · \(assetsStats.files) 个文件",
+                    path: assetsRoot.path,
+                    category: .systemData,
+                    risk: .reportOnly,
+                    sizeBytes: assetsStats.bytes,
+                    fileCount: assetsStats.files,
+                    actionKind: .reportOnly,
+                    isSelected: false
+                ))
+            }
+        }
+
         var reportTargets: [(String, URL, String, Int64)] = [
             ("iOS / iPad 设备本地备份", homeURL.appendingPathComponent("Library/Application Support/MobileSync/Backup"), "受保护备份目录，仅透视展示；如需清理请在访达设备管理中移除", 50 * 1024 * 1024),
-            ("CoreSimulator 系统运行时镜像", URL(fileURLWithPath: "/Library/Developer/CoreSimulator/Volumes"), "已安装的 iOS/watchOS 模拟器镜像（可在 Xcode → Settings → Components 管理）", 200 * 1024 * 1024),
+            ("macOS 4K 动态航拍屏保与壁纸视频", URL(fileURLWithPath: "/Library/Application Support/com.apple.idleassetsd/Customer"), "系统下载的 4K 动态航拍屏保 .mov（常占 10~30 GB，可在「系统设置 → 墙纸/屏幕保护程序」管理，仅透视展示）", 200 * 1024 * 1024),
             ("UTM 虚拟机镜像", homeURL.appendingPathComponent("Library/Containers/com.utmapp.UTM/Data/Documents"), "本地虚拟机磁盘文件，仅透视展示", 200 * 1024 * 1024),
             ("Parallels 虚拟机镜像", homeURL.appendingPathComponent("Parallels"), "Parallels 虚拟机磁盘文件，仅透视展示", 200 * 1024 * 1024),
             ("VMware 虚拟机镜像", homeURL.appendingPathComponent("Virtual Machines.localized"), "VMware Fusion 虚拟机磁盘文件，仅透视展示", 200 * 1024 * 1024),
@@ -249,6 +295,89 @@ enum SystemDataProbes {
         }
 
         return items.sorted { $0.sizeBytes > $1.sizeBytes }
+    }
+
+    static func resolveAssetsV2Root() -> URL? {
+        let candidates = [
+            "/System/Volumes/Data/System/Library/AssetsV2",
+            "/System/Library/AssetsV2"
+        ]
+        for path in candidates where FastDiskSizer.isRealDirectory(path: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    /// Measures real physical SSD usage of iOS/watchOS/tvOS Simulator runtimes:
+    /// 1. Physical MobileAsset backing DMGs in `AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime`
+    /// 2. Legacy Xcode runtime DMGs in `/Library/Developer/CoreSimulator/Images`
+    /// 3. Fallback `statfs` on mounted volumes under `/Library/Developer/CoreSimulator/Volumes` if (1)+(2) are empty
+    static func measureSimulatorRuntimesPhysical(
+        assetsV2Root: URL?,
+        legacyImagesDir: URL = URL(fileURLWithPath: "/Library/Developer/CoreSimulator/Images"),
+        mountedVolumesDir: URL = URL(fileURLWithPath: "/Library/Developer/CoreSimulator/Volumes")
+    ) -> (bytes: Int64, files: Int, primaryPath: String, detail: String) {
+        var totalBytes: Int64 = 0
+        var totalFiles = 0
+        var primaryPath = mountedVolumesDir.path
+
+        if let assetsRoot = assetsV2Root {
+            let simAssets = assetsRoot.appendingPathComponent("com_apple_MobileAsset_iOSSimulatorRuntime")
+            if FastDiskSizer.isRealDirectory(path: simAssets.path) {
+                let st = FastDiskSizer.measure(url: simAssets, isCancelled: { Task.isCancelled })
+                if st.bytes > 0 {
+                    totalBytes += st.bytes
+                    totalFiles += st.files
+                    primaryPath = simAssets.path
+                }
+            }
+        }
+
+        if FastDiskSizer.isRealDirectory(path: legacyImagesDir.path) {
+            let st = FastDiskSizer.measure(url: legacyImagesDir, isCancelled: { Task.isCancelled })
+            if st.bytes > 0 {
+                totalBytes += st.bytes
+                totalFiles += st.files
+                if primaryPath == mountedVolumesDir.path {
+                    primaryPath = legacyImagesDir.path
+                }
+            }
+        }
+
+        if totalBytes > 0 {
+            return (
+                totalBytes,
+                totalFiles,
+                primaryPath,
+                "已安装的 iOS/watchOS 模拟器底层镜像（可在 Xcode → Settings → Components 管理，仅透视展示）"
+            )
+        }
+
+        // Fallback: measure separately mounted read-only runtime APFS volumes via statfs (avoids XDEV 0 B bug)
+        if let parentDev = FastDiskSizer.deviceID(path: mountedVolumesDir.path),
+           let children = try? FileManager.default.contentsOfDirectory(
+               at: mountedVolumesDir,
+               includingPropertiesForKeys: nil,
+               options: [.skipsHiddenFiles]
+           ) {
+            var mountedCount = 0
+            for child in children {
+                if let used = FastDiskSizer.mountedVolumeUsedBytes(at: child.path, parentDeviceID: parentDev) {
+                    totalBytes += used
+                    mountedCount += 1
+                }
+            }
+            if totalBytes > 0 {
+                return (
+                    totalBytes,
+                    mountedCount,
+                    mountedVolumesDir.path,
+                    "已挂载的 \(mountedCount) 个 iOS/watchOS 模拟器运行时卷（可在 Xcode → Settings → Components 管理，仅透视展示）"
+                )
+            }
+        }
+
+        return (0, 0, mountedVolumesDir.path, "")
     }
 
     // MARK: - Ollama Manifest Parser (Pure & Unit-Testable)
