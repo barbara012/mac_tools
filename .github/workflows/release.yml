@@ -24,21 +24,27 @@ on:
         description: 'Optional space-separated app IDs to build (e.g. "chatdeck" or "lunacal snaptrans")'
         required: false
         default: ''
+      macos_runner:
+        description: 'Optional macOS runner label override (default: macos-latest)'
+        required: false
+        default: 'macos-latest'
 
 permissions:
   contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  build-and-package:
-    name: Build arm64 macOS DMGs
-    runs-on: macos-latest
+  preflight:
+    name: Static checks & build routing
+    runs-on: ubuntu-latest
+    outputs:
+      run_macos_build: ${{ steps.route.outputs.run_macos_build }}
 
     steps:
-      - name: Checkout repository (full history for incremental diff)
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -49,6 +55,55 @@ jobs:
           find apps -path '*/scripts/*' -type f -exec chmod +x {} +
           bash scripts/package_all.sh --check
           bash install.sh --list
+
+      - name: Decide whether a macOS runner is required
+        id: route
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          RUN_MACOS="false"
+          REASON="push to main runs fast Ubuntu preflight only; macOS runners are reserved for release tags, app PRs, and manual dispatch"
+
+          if [[ "$REF" == refs/tags/v* ]]; then
+            RUN_MACOS="true"
+            REASON="release tag ${REF#refs/tags/}"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RUN_MACOS="true"
+            REASON="manual workflow_dispatch"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            TMP_PLAN="$(mktemp)"
+            bash scripts/detect_changed_apps.sh --base "$PR_BASE_SHA" --head HEAD --github-output "$TMP_PLAN"
+            BUILD_COUNT="$(awk -F= '$1=="build_count"{print $2}' "$TMP_PLAN")"
+            rm -f "$TMP_PLAN"
+            if [ "${BUILD_COUNT:-0}" != "0" ]; then
+              RUN_MACOS="true"
+              REASON="pull request modified ${BUILD_COUNT} app(s)"
+            else
+              REASON="pull request has no app source or manifest packaging changes"
+            fi
+          fi
+
+          echo "==> macOS build required: ${RUN_MACOS} (${REASON})"
+          echo "run_macos_build=${RUN_MACOS}" >> "$GITHUB_OUTPUT"
+
+  build-and-package:
+    name: Build arm64 macOS DMGs
+    needs: preflight
+    if: needs.preflight.outputs.run_macos_build == 'true'
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+
+    steps:
+      - name: Checkout repository (full history for incremental diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure build scripts are executable
+        run: |
+          chmod +x install.sh scripts/package_all.sh scripts/detect_changed_apps.sh scripts/prepare_incremental_ci.sh
+          find apps -path '*/scripts/*' -type f -exec chmod +x {} +
 
       - name: Plan incremental build & fetch reusable previous release DMGs
         id: plan

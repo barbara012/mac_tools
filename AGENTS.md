@@ -96,7 +96,7 @@ git push origin main
 git tag -a v1.1.0 -m "Release v1.1.0: add <NewApp>"
 git push origin v1.1.0
 ```
-- **Incremental CI & Release**: `.github/workflows/release.yml` automatically detects which `apps/<id>/` directories changed via `scripts/detect_changed_apps.sh` and `scripts/prepare_incremental_ci.sh`. On release tags, only changed apps are compiled & tested (skipping Go setup if `iced-americano` did not change), while unchanged apps reuse SHA-256 + `hdiutil`-verified `.dmg` assets from the previous GitHub Release so `releases/latest`, `MacTools-arm64.zip`, `SHA256SUMS.txt`, and `versions.json` always stay complete. To force a full rebuild of every app, trigger `workflow_dispatch` with `force_full_build=true`.
+- **Fast Preflight & Incremental macOS Release CI**: `.github/workflows/release.yml` runs static manifest/script checks on `ubuntu-latest` (`preflight`) first so `push` to `main` finishes in seconds without requesting a macOS runner (eliminating duplicate macOS queue contention when pushing `main` followed by a `v*` tag). Scarce `macos-latest` runners are only requested for `v*` release tags, `pull_request` diffs that touch at least one app, or explicit `workflow_dispatch` runs (which also accept `force_full_build`, `apps`, `release_tag`, and `macos_runner`). On release tags, `scripts/detect_changed_apps.sh` and `scripts/prepare_incremental_ci.sh` compile & test only changed apps (skipping Go setup if `iced-americano` did not change), while unchanged apps reuse SHA-256 + `hdiutil`-verified `.dmg` assets from the previous GitHub Release so `releases/latest`, `MacTools-arm64.zip`, `SHA256SUMS.txt`, and `versions.json` always stay complete.
 
 ---
 
