@@ -67,6 +67,8 @@ final class WaveformCALayerView: NSView {
     private let downStrokeGradient = CAGradientLayer()
     private let downStrokeMask = CAShapeLayer()
 
+    private let upOrbHaloLayer = CALayer()
+    private let upOrbCoreLayer = CALayer()
     private let orbHaloLayer = CALayer()
     private let orbCoreLayer = CALayer()
     private var orbPulseRunning = false
@@ -188,7 +190,22 @@ final class WaveformCALayerView: NSView {
             strokeMask: downStrokeMask
         )
 
-        // Leading-edge glowing telemetry pulse orb (GPU-animated breathing halo)
+        // Secondary upload leading-edge pulse orb (warm amber, slightly more compact & layered beneath download orb)
+        upOrbHaloLayer.bounds = CGRect(x: 0, y: 0, width: 15, height: 15)
+        upOrbHaloLayer.cornerRadius = 7.5
+        upOrbHaloLayer.backgroundColor = CGColor(red: Self.upRGB.r, green: Self.upRGB.g, blue: Self.upRGB.b, alpha: 0.30)
+        upOrbHaloLayer.isHidden = true
+        root.addSublayer(upOrbHaloLayer)
+
+        upOrbCoreLayer.bounds = CGRect(x: 0, y: 0, width: 6.5, height: 6.5)
+        upOrbCoreLayer.cornerRadius = 3.25
+        upOrbCoreLayer.backgroundColor = CGColor(red: 1, green: 1, blue: 1, alpha: 1.0)
+        upOrbCoreLayer.borderWidth = 1.4
+        upOrbCoreLayer.borderColor = CGColor(red: Self.upRGB.r, green: Self.upRGB.g, blue: Self.upRGB.b, alpha: 1.0)
+        upOrbCoreLayer.isHidden = true
+        root.addSublayer(upOrbCoreLayer)
+
+        // Primary download leading-edge glowing telemetry pulse orb (GPU-animated breathing halo)
         orbHaloLayer.bounds = CGRect(x: 0, y: 0, width: 18, height: 18)
         orbHaloLayer.cornerRadius = 9
         orbHaloLayer.backgroundColor = CGColor(red: Self.downRGB.r, green: Self.downRGB.g, blue: Self.downRGB.b, alpha: 0.34)
@@ -212,6 +229,12 @@ final class WaveformCALayerView: NSView {
         gridLayer.strokeColor = isDark
             ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.055)
             : CGColor(red: 0, green: 0, blue: 0, alpha: 0.055)
+        upOrbHaloLayer.backgroundColor = CGColor(
+            red: Self.upRGB.r,
+            green: Self.upRGB.g,
+            blue: Self.upRGB.b,
+            alpha: isDark ? 0.30 : 0.26
+        )
         orbHaloLayer.backgroundColor = CGColor(
             red: Self.downRGB.r,
             green: Self.downRGB.g,
@@ -328,28 +351,45 @@ final class WaveformCALayerView: NSView {
             guard !orbPulseRunning else { return }
             orbPulseRunning = true
 
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 0.92
-            scale.toValue = 1.48
-            scale.duration = 1.35
-            scale.autoreverses = true
-            scale.repeatCount = .infinity
-            scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            func makePulseAnimations(phaseOffset: CFTimeInterval) -> (CABasicAnimation, CABasicAnimation) {
+                let scale = CABasicAnimation(keyPath: "transform.scale")
+                scale.fromValue = 0.92
+                scale.toValue = 1.48
+                scale.duration = 1.35
+                scale.autoreverses = true
+                scale.repeatCount = .infinity
+                scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.95
-            fade.toValue = 0.25
-            fade.duration = 1.35
-            fade.autoreverses = true
-            fade.repeatCount = .infinity
-            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0.95
+                fade.toValue = 0.25
+                fade.duration = 1.35
+                fade.autoreverses = true
+                fade.repeatCount = .infinity
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 
-            orbHaloLayer.add(scale, forKey: "orb.pulse.scale")
-            orbHaloLayer.add(fade, forKey: "orb.pulse.opacity")
+                if phaseOffset != 0 {
+                    let start = CACurrentMediaTime() - phaseOffset
+                    scale.beginTime = start
+                    fade.beginTime = start
+                }
+                return (scale, fade)
+            }
+
+            let (downScale, downFade) = makePulseAnimations(phaseOffset: 0)
+            orbHaloLayer.add(downScale, forKey: "orb.pulse.scale")
+            orbHaloLayer.add(downFade, forKey: "orb.pulse.opacity")
+
+            // Half-cycle phase offset so upload & download halos breathe organically instead of flashing in lockstep
+            let (upScale, upFade) = makePulseAnimations(phaseOffset: 0.675)
+            upOrbHaloLayer.add(upScale, forKey: "orb.pulse.scale")
+            upOrbHaloLayer.add(upFade, forKey: "orb.pulse.opacity")
         } else if orbPulseRunning {
             orbPulseRunning = false
             orbHaloLayer.removeAnimation(forKey: "orb.pulse.scale")
             orbHaloLayer.removeAnimation(forKey: "orb.pulse.opacity")
+            upOrbHaloLayer.removeAnimation(forKey: "orb.pulse.scale")
+            upOrbHaloLayer.removeAnimation(forKey: "orb.pulse.opacity")
         }
     }
 
@@ -469,8 +509,18 @@ final class WaveformCALayerView: NSView {
             upPts.append(CGPoint(x: x, y: baseY - CGFloat(upEased) * spanY))
         }
 
-        _ = applyClippedPaths(points: upPts, clipX: tipX, baseY: h, fillMask: upFillMask, glowLayer: upGlowLayer, strokeMask: upStrokeMask)
+        let upTip = applyClippedPaths(points: upPts, clipX: tipX, baseY: h, fillMask: upFillMask, glowLayer: upGlowLayer, strokeMask: upStrokeMask)
         let downTip = applyClippedPaths(points: downPts, clipX: tipX, baseY: h, fillMask: downFillMask, glowLayer: downGlowLayer, strokeMask: downStrokeMask)
+
+        if isActive, let tip = upTip {
+            upOrbHaloLayer.isHidden = false
+            upOrbCoreLayer.isHidden = false
+            upOrbHaloLayer.position = tip
+            upOrbCoreLayer.position = tip
+        } else {
+            upOrbHaloLayer.isHidden = true
+            upOrbCoreLayer.isHidden = true
+        }
 
         if isActive, let tip = downTip {
             orbHaloLayer.isHidden = false
