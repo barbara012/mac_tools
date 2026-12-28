@@ -267,6 +267,10 @@ public final class MacToolsUpdater: ObservableObject {
             lines.append("  /bin/sleep 0.15")
             lines.append("  i=$((i + 1))")
             lines.append("done")
+            lines.append("if /bin/kill -0 \(pid) 2>/dev/null; then")
+            lines.append("  /bin/kill -TERM \(pid) 2>/dev/null || true")
+            lines.append("  /bin/sleep 0.4")
+            lines.append("fi")
         }
         lines.append("HAD_BACKUP=0")
         lines.append("if [ -e \(qTarget) ]; then")
@@ -289,6 +293,7 @@ public final class MacToolsUpdater: ObservableObject {
             lines.append("/usr/bin/open \(qTarget)")
         }
         lines.append("/bin/rm -rf \(qWork) 2>/dev/null || true")
+        lines.append("if [ -e \(qWork) ]; then /bin/sleep 1; /bin/rm -rf \(qWork) 2>/dev/null || true; fi")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -305,6 +310,7 @@ public final class MacToolsUpdater: ObservableObject {
     // MARK: - Background & Manual Version Check
 
     public func scheduleAutomaticCheck() {
+        cleanupStaleUpdateDirectories()
         let lastTs = UserDefaults.standard.double(forKey: lastCheckDefaultsKey)
         let now = Date().timeIntervalSince1970
         guard now - lastTs >= 24 * 3600 else { return }
@@ -513,7 +519,7 @@ public final class MacToolsUpdater: ObservableObject {
                     try launcher.run()
 
                     try? await Task.sleep(nanoseconds: 180_000_000)
-                    NSApp.terminate(nil)
+                    self.terminateForUpdateRelaunch()
                 } else {
                     self.status = .installing(release, detail: "请在系统弹窗中授权替换应用...")
                     guard let script = Self.buildSwapAndRelaunchScript(
@@ -564,11 +570,47 @@ public final class MacToolsUpdater: ObservableObject {
                     relaunch.arguments = ["-n", targetURL.path]
                     try? relaunch.run()
                     try? await Task.sleep(nanoseconds: 250_000_000)
-                    NSApp.terminate(nil)
+                    self.terminateForUpdateRelaunch()
                 }
             } catch {
                 try? fm.removeItem(at: workDir)
                 self.status = .failed(error.localizedDescription, release: release, releaseURL: releaseURL)
+            }
+        }
+    }
+
+    private func terminateForUpdateRelaunch() {
+        updateWindow?.orderOut(nil)
+        updateWindow = nil
+        for win in NSApp.windows {
+            if let sheet = win.attachedSheet {
+                win.endSheet(sheet)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            NSApp.terminate(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            Darwin.exit(0)
+        }
+    }
+
+    private func cleanupStaleUpdateDirectories() {
+        let prefix = "MacToolsUpdate-\(appID)-"
+        let tmpDir = FileManager.default.temporaryDirectory
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(
+                at: tmpDir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: []
+            ) else { return }
+            let cutoff = Date().addingTimeInterval(-3600)
+            for item in items where item.lastPathComponent.hasPrefix(prefix) {
+                let mod = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if mod < cutoff {
+                    try? fm.removeItem(at: item)
+                }
             }
         }
     }
@@ -638,6 +680,15 @@ public final class MacToolsUpdater: ObservableObject {
     }
 
     public nonisolated static func parseValidSigningIdentities(from output: String) -> [String] {
+        // Reject expired/revoked/not-yet-valid certs while explicitly allowing local self-signed
+        // certificates marked CSSMERR_TP_NOT_TRUSTED (such as "MacTools Local Signer"), whose leaf
+        // certificate hash satisfies macOS Designated Requirements and preserves TCC across updates.
+        let unusableErrors = [
+            "CSSMERR_TP_CERT_EXPIRED",
+            "CSSMERR_TP_CERT_REVOKED",
+            "CSSMERR_TP_CERT_NOT_VALID_YET",
+            "CSSMERR_TP_CERT_SUSPENDED"
+        ]
         var result: [String] = []
         for rawLine in output.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -646,7 +697,7 @@ public final class MacToolsUpdater: ObservableObject {
                   firstQuote < lastQuote else {
                 continue
             }
-            if line.contains("CSSMERR_") { continue }
+            if unusableErrors.contains(where: { line.contains($0) }) { continue }
             let name = String(line[line.index(after: firstQuote)..<lastQuote]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty && !result.contains(name) {
                 result.append(name)
@@ -687,6 +738,7 @@ public final class MacToolsUpdater: ObservableObject {
                     if mounted {
                         _ = runSync("/usr/bin/hdiutil", ["detach", mountDir.path, "-force", "-quiet"], timeout: 15)
                     }
+                    try? fm.removeItem(at: mountDir)
                 }
 
                 do {
@@ -738,9 +790,10 @@ public final class MacToolsUpdater: ObservableObject {
 
                     // Preserve local signing identity (e.g. "MacTools Local Signer") when present in Keychain
                     // so macOS TCC permissions (Accessibility, Full Disk Access, Calendars) survive in-app updates.
+                    // Omit `-v` so local self-signed certificates (CSSMERR_TP_NOT_TRUSTED) are still discovered.
                     let curSig = runSyncOutput("/usr/bin/codesign", ["-dv", "--verbose=2", currentBundleURL.path], timeout: 8)
                     let curAuthority = parseCodesignAuthority(from: curSig.err)
-                    let secOut = runSyncOutput("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], timeout: 8)
+                    let secOut = runSyncOutput("/usr/bin/security", ["find-identity", "-p", "codesigning"], timeout: 8)
                     let validIdentities = secOut.code == 0 ? parseValidSigningIdentities(from: secOut.out) : []
                     if let localIdentity = selectLocalSigningIdentity(
                         currentAuthority: curAuthority,

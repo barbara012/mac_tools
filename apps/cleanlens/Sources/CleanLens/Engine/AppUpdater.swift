@@ -612,6 +612,15 @@ final class AppUpdater: ObservableObject {
     }
 
     nonisolated static func parseValidSigningIdentities(from output: String) -> [String] {
+        // Reject expired/revoked/not-yet-valid certs while explicitly allowing local self-signed
+        // certificates marked CSSMERR_TP_NOT_TRUSTED (such as "MacTools Local Signer"), whose leaf
+        // certificate hash satisfies macOS Designated Requirements and preserves TCC across updates.
+        let unusableErrors = [
+            "CSSMERR_TP_CERT_EXPIRED",
+            "CSSMERR_TP_CERT_REVOKED",
+            "CSSMERR_TP_CERT_NOT_VALID_YET",
+            "CSSMERR_TP_CERT_SUSPENDED"
+        ]
         var result: [String] = []
         for rawLine in output.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -620,7 +629,7 @@ final class AppUpdater: ObservableObject {
                   firstQuote < lastQuote else {
                 continue
             }
-            if line.contains("CSSMERR_") { continue }
+            if unusableErrors.contains(where: { line.contains($0) }) { continue }
             let name = String(line[line.index(after: firstQuote)..<lastQuote]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty && !result.contains(name) {
                 result.append(name)
@@ -715,9 +724,10 @@ final class AppUpdater: ObservableObject {
 
                     // Preserve local signing identity (e.g. "MacTools Local Signer") when present in Keychain
                     // so macOS TCC permissions (Full Disk Access, Accessibility, Calendars) survive in-app updates.
+                    // Omit `-v` so local self-signed certificates (CSSMERR_TP_NOT_TRUSTED) are still discovered.
                     let curSig = runSyncOutput("/usr/bin/codesign", ["-dv", "--verbose=2", currentBundleURL.path], timeout: 8)
                     let curAuthority = parseCodesignAuthority(from: curSig.err)
-                    let secOut = runSyncOutput("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], timeout: 8)
+                    let secOut = runSyncOutput("/usr/bin/security", ["find-identity", "-p", "codesigning"], timeout: 8)
                     let validIdentities = secOut.code == 0 ? parseValidSigningIdentities(from: secOut.out) : []
                     if let localIdentity = selectLocalSigningIdentity(
                         currentAuthority: curAuthority,

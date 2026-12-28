@@ -522,15 +522,23 @@ final class CleanLensEngineTests: XCTestCase {
         XCTAssertEqual(AppUpdater.parseCodesignAuthority(from: codesignErr), "MacTools Local Signer")
         XCTAssertNil(AppUpdater.parseCodesignAuthority(from: "Identifier=com.cleanlens.mac\nSignature=adhoc\n"))
 
+        // Real `security find-identity -p codesigning` output includes self-signed certs as CSSMERR_TP_NOT_TRUSTED
         let secOut = """
-          1) B3710B7FF71DC4A7E6230A8F6E7C469FCD1C8A1A "MacTools Local Signer"
-          2) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Expired Cert" (CSSMERR_TP_CERT_EXPIRED)
-          3) 1111111111111111111111111111111111111111 "Custom Local Signer"
-             2 valid identities found
+        Policy: Code Signing
+          Matching identities
+          1) 05325779A6A85D2CC3D54E36DCCA010BAE7607A4 "Expired Cert" (CSSMERR_TP_CERT_EXPIRED)
+          2) D8052B3F294812C4458DC47F4019B4E323E3AC29 "Developer ID Application: Example (TEAM123)"
+          3) 1111111111111111111111111111111111111111 "Revoked Cert" (CSSMERR_TP_CERT_REVOKED)
+          4) B3710B7FF71DC4A7E6230A8F6E7C469FCD1C8A1A "MacTools Local Signer" (CSSMERR_TP_NOT_TRUSTED)
+             4 identities found
+
+          Valid identities only
+          1) D8052B3F294812C4458DC47F4019B4E323E3AC29 "Developer ID Application: Example (TEAM123)"
+             1 valid identities found
         """
         let validIDs = AppUpdater.parseValidSigningIdentities(from: secOut)
-        XCTAssertEqual(validIDs, ["MacTools Local Signer", "Custom Local Signer"])
-        XCTAssertEqual(AppUpdater.selectLocalSigningIdentity(currentAuthority: "Custom Local Signer", validIdentities: validIDs), "Custom Local Signer")
+        XCTAssertEqual(validIDs, ["Developer ID Application: Example (TEAM123)", "MacTools Local Signer"])
+        XCTAssertEqual(AppUpdater.selectLocalSigningIdentity(currentAuthority: "Developer ID Application: Example (TEAM123)", validIdentities: validIDs), "Developer ID Application: Example (TEAM123)")
         XCTAssertEqual(AppUpdater.selectLocalSigningIdentity(currentAuthority: nil, validIdentities: validIDs), "MacTools Local Signer")
         XCTAssertNil(AppUpdater.selectLocalSigningIdentity(currentAuthority: nil, validIdentities: ["Unrelated Cert"]))
     }
