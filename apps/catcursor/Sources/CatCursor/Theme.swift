@@ -85,15 +85,7 @@ private struct CatCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(
-                shape.fill(CatTheme.card(scheme))
-                    .shadow(
-                        color: scheme == .dark ? Color.clear : Color.black.opacity(0.035),
-                        radius: scheme == .dark ? 0 : 6,
-                        x: 0,
-                        y: scheme == .dark ? 0 : 2
-                    )
-            )
+            .background(shape.fill(CatTheme.card(scheme)))
             .overlay(
                 shape.strokeBorder(CatTheme.hairline(scheme), lineWidth: 0.5)
             )

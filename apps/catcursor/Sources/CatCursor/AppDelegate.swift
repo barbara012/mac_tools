@@ -187,6 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var activeUntil = 0.0
     var previousTick = 0.0
     var nextUU = 0.0
+    var pendingAction: String?
+    var pendingScrollX: CGFloat = 0
+    var pendingScrollY: CGFloat = 0
 
     let args = CommandLine.arguments
     var testing: Bool {
@@ -261,7 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // A separate guard runs even when the display link is asleep or suppressed.
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.guardSession()
             }
         }
@@ -273,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let global = NSEvent.addGlobalMonitorForEvents(
             matching: mask,
             handler: { [weak self] e in
-                Task { @MainActor in self?.event(e) }
+                MainActor.assumeIsolated { self?.event(e) }
             }
         ) {
             monitors.append(global)
@@ -289,13 +292,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         volume.silence = { [weak self] in
-            Task { @MainActor in self?.sounds.stop() }
+            MainActor.assumeIsolated { self?.sounds.stop() }
         }
         volume.changed = { [weak self] up in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self, !self.paused, !self.dragging, !self.testing else { return }
-                self.wake()
-                self.drawFrame(up ? "up" : "down")
+                self.pendingAction = up ? "up" : "down"
+                self.mouseActivity()
             }
         }
         volume.start()
@@ -420,7 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sleeping = true
         configureRate()
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.drawFrame() }
+            MainActor.assumeIsolated { self?.drawFrame() }
         }
         sleepTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -467,6 +470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         screen = nil
         dragging = false
         pressOrigin = nil
+        pendingAction = nil
+        pendingScrollX = 0
+        pendingScrollY = 0
         panel.orderOut(nil)
         dot.orderOut(nil)
         ball.orderOut(nil)
@@ -488,17 +494,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if before != remote.active { menu() }
         if keepPointer { releaseCursor() }
         mouseActivity()
+        // Never run synchronous JS + CoreGraphics rendering inside NSEvent monitors:
+        // coalesce input into the CADisplayLink vsync loop so scrolling in our own
+        // Settings window (and other apps) stays locked at native display refresh rate.
         switch e.type {
         case .scrollWheel:
-            drawFrame("scroll", e.scrollingDeltaX, -e.scrollingDeltaY)
+            pendingScrollX += e.scrollingDeltaX
+            pendingScrollY += -e.scrollingDeltaY
         case .leftMouseDown:
-            drawFrame(e.modifierFlags.contains(.control) ? "right" : "left")
+            pendingAction = e.modifierFlags.contains(.control) ? "right" : "left"
         case .rightMouseDown:
-            drawFrame("right")
+            pendingAction = "right"
         case .otherMouseDown:
-            drawFrame("both")
+            pendingAction = "both"
         case .leftMouseUp:
-            drawFrame()
+            break
         default:
             if !dragging && pointer != .system {
                 moveDot(NSEvent.mouseLocation)
@@ -515,9 +525,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 testPoint: NSPoint(x: 650 + 220 * sin(t * 3), y: 480 + 100 * cos(t * 2)),
                 testLeft: true
             )
-        } else {
-            drawFrame()
+            return
         }
+        let action: String
+        let dx: CGFloat
+        let dy: CGFloat
+        if let queued = pendingAction {
+            action = queued
+            pendingAction = nil
+            dx = 0
+            dy = 0
+        } else if pendingScrollX != 0 || pendingScrollY != 0 {
+            action = "scroll"
+            dx = pendingScrollX
+            dy = pendingScrollY
+            pendingScrollX = 0
+            pendingScrollY = 0
+        } else {
+            action = ""
+            dx = 0
+            dy = 0
+        }
+        drawFrame(action, dx, dy)
     }
 
     func moveDot(_ p: NSPoint) {
@@ -562,6 +591,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let wasDragging = dragging
+        let prevPanelVisible = panel.isVisible
+        let prevDotVisible = dot.isVisible
         if testLeft ?? (!testing && NSEvent.pressedMouseButtons & 1 != 0) {
             if let start = pressOrigin {
                 if hypot(p.x - start.x, p.y - start.y) >= 3 { dragging = true }
@@ -589,7 +620,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ])
             show(a, in: body, on: panel, screen: frame)
             show(b, in: wool, on: ball, screen: frame)
-            visibilityChanged()
+            if panel.isVisible != prevPanelVisible
+                || dot.isVisible != prevDotVisible
+                || dragging != wasDragging {
+                visibilityChanged()
+            }
             if turning != (a[4] == 1) {
                 turning = a[4] == 1
                 if turning && soundEnabled && volume.audible {

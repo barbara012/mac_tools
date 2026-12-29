@@ -108,7 +108,7 @@ extension AppDelegate {
     @objc func openSettings() {
         if settings == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 520, height: 686),
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 696),
                 styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -188,23 +188,24 @@ struct PreferencesView: View {
 
             VStack(spacing: 0) {
                 headerBar
-                    .padding(.horizontal, 20)
-                    .padding(.top, 32)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 28)
+                    .padding(.bottom, 10)
 
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 10) {
                         appearanceCard
                         performanceCard
                         systemAndUpdateCard
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 16)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 12)
                 }
+                .scrollBounceBehavior(.basedOnSize)
 
                 footerBar
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
                     .background(CatTheme.card(scheme))
                     .overlay(alignment: .top) {
                         Rectangle()
@@ -213,7 +214,7 @@ struct PreferencesView: View {
                     }
             }
         }
-        .frame(width: 520, height: 686)
+        .frame(width: 520, height: 696)
         .onChange(of: language) { app.updateLanguage(); app.refreshSettings() }
         .onChange(of: coat) { app.sounds.stop(); app.apply() }
         .onChange(of: size) { app.apply() }
@@ -292,10 +293,10 @@ struct PreferencesView: View {
     }
 
     private var appearanceCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 11) {
             sectionTitle(localized("外观与宠物", "Pet & Appearance"))
 
-            LazyVGrid(columns: animalColumns, spacing: 8) {
+            LazyVGrid(columns: animalColumns, spacing: 7) {
                 ForEach(Pet.all) { item in
                     let selected = coat == item.key
                     Button {
@@ -317,7 +318,7 @@ struct PreferencesView: View {
                                 .minimumScaleFactor(0.85)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 7)
                         .padding(.horizontal, 6)
                         .background(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -381,12 +382,12 @@ struct PreferencesView: View {
                 )
             }
         }
-        .padding(16)
+        .padding(13)
         .catCard()
     }
 
     private var performanceCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
             sectionTitle(localized("互动与性能", "Interaction & Performance"))
 
             toggleRow(
@@ -401,12 +402,12 @@ struct PreferencesView: View {
                 isOn: $lowPower
             )
         }
-        .padding(16)
+        .padding(13)
         .catCard()
     }
 
     private var systemAndUpdateCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
             sectionTitle(localized("系统与更新", "System & Updates"))
 
             HStack {
@@ -502,7 +503,7 @@ struct PreferencesView: View {
             }
             .padding(.top, 2)
         }
-        .padding(16)
+        .padding(13)
         .catCard()
     }
 
