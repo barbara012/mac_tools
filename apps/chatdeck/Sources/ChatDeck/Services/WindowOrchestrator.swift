@@ -206,6 +206,19 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     /// Set to true while Settings or Add App sheet/window is open so focus stays in ChatDeck.
     var isAuxiliaryWindowOpen: Bool = false
 
+    /// Checks both the explicit flag (set before `showWindow`) and actual visible auxiliary windows
+    /// (Settings, AppPicker, MacToolsUpdater update sheet, or alerts) so closing one window when two
+    /// are open never drops the guard prematurely.
+    private var hasVisibleAuxiliaryWindow: Bool {
+        if isAuxiliaryWindowOpen { return true }
+        let sidebarWin = sidebarController?.window
+        let stageWin = stageController?.window
+        return NSApp.windows.contains { win in
+            guard win !== sidebarWin, win !== stageWin, win.isVisible else { return false }
+            return win.level == .normal || win.isSheet
+        }
+    }
+
     // MARK: - Window Controllers (wired by AppDelegate)
 
     weak var sidebarController: SidebarWindowController?
@@ -419,7 +432,11 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
                 let selfBundle = Bundle.main.bundleIdentifier ?? "com.chatdeck.app"
                 if frontBundle == selfBundle || (frontBundle != nil && frontBundle == self.selectedApp?.bundleIdentifier) {
-                    self.sidebarController?.orderBesideActiveApp(relativeTo: self.observedWindowID, activePID: self.observedPID)
+                    self.sidebarController?.orderBesideActiveApp(
+                        relativeTo: self.observedWindowID,
+                        activePID: self.observedPID,
+                        onlyIfFrontmost: true
+                    )
                 }
                 self.preSyncHiddenManagedApps(to: targetContent)
             }
@@ -485,6 +502,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         let activeWindowBox = canRestBehindActive ? observedWindow.map(AXElementBox.init) : nil
         let activeWID = canRestBehindActive ? observedWindowID : nil
         let activePID = canRestBehindActive ? observedPID : nil
+        let activeRunning = canRestBehindActive ? selectedApp?.runningApplication() : nil
         let screenFrames = NSScreen.screens.map(\.frame)
 
         let gen = preSyncGen.bump()
@@ -530,25 +548,27 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                         continue
                     }
 
-                    guard gate.current == gen, !entry.running.isHidden, !entry.running.isActive else { return }
+                    guard gate.current == gen, !entry.running.isHidden, !entry.running.isTerminated, !entry.running.isActive else { return }
                     AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: targetContent, setSize: true, isCrossDisplay: true)
 
                     usleep(25_000)
-                    guard gate.current == gen else { return }
+                    guard gate.current == gen, !entry.running.isHidden, !entry.running.isTerminated, !entry.running.isActive else { return }
 
                     var after = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
                         ?? AccessibilityHelper.windowCocoaFrame(win)
                     if let afterVal = after, WindowSyncController.frameDelta(afterVal, targetContent) > 2.0 {
                         AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: targetContent, setSize: true, isCrossDisplay: true)
                         usleep(25_000)
-                        guard gate.current == gen else { return }
+                        guard gate.current == gen, !entry.running.isHidden, !entry.running.isTerminated, !entry.running.isActive else { return }
                         after = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
                             ?? AccessibilityHelper.windowCocoaFrame(win)
                     }
 
                     // Safety Check 1: If the background app enforced a larger min-size that would peek out
                     // around the active chat window, return it to the 1pt corner until selected.
+                    // Re-verify `!entry.running.isActive` so we NEVER park a window the user just activated!
                     if let after,
+                       !entry.running.isActive,
                        let latestActive = AccessibilityHelper.liveWindowCocoaFrame(windowID: activeWID),
                        (after.width > latestActive.width + 2.0 || after.height > latestActive.height + 2.0),
                        let parkOrigin = WindowParkPlanner.parkOrigin(forWindowSize: after.size, screens: screenFrames) {
@@ -557,14 +577,22 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                         continue
                     }
 
-                    // Safety Check 2: Verify the active chat window remains strictly in front in WindowServer Z-order.
+                    // Safety Check 2: Verify the active chat window remains strictly in front in WindowServer Z-order,
+                    // ONLY when the active chat app is STILL frontmost (never steal focus back if user switched away!).
                     if let wid,
+                       gate.current == gen,
+                       !entry.running.isActive,
+                       activeRunning?.isActive == true,
                        let bgZ = AccessibilityHelper.windowZOrderIndex(windowID: wid),
                        let activeZ = AccessibilityHelper.windowZOrderIndex(windowID: activeWID),
                        bgZ < activeZ {
                         AccessibilityHelper.raiseWindow(activeWindowBox.element)
                         Task { @MainActor [weak self] in
-                            self?.sidebarController?.orderBesideActiveApp(relativeTo: activeWID, activePID: activePID)
+                            self?.sidebarController?.orderBesideActiveApp(
+                                relativeTo: activeWID,
+                                activePID: activePID,
+                                onlyIfFrontmost: true
+                            )
                         }
                     }
                 }
@@ -820,14 +848,23 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         if let prev = previousApp, prev.id != app.id, inFlightUnhides.remove(prev.bundleIdentifier) != nil {
             cancelledUnhides[prev.bundleIdentifier] = Date().addingTimeInterval(2.0)
             if let prevRunning = prev.runningApplication() {
-                DispatchQueue.global(qos: .utility).async {
-                    prevRunning.hide()
-                }
-                let prevBundle = prev.bundleIdentifier
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                    guard let self, self.selectedApp?.bundleIdentifier != prevBundle else { return }
-                    if let r = prev.runningApplication(), !r.isHidden {
-                        DispatchQueue.global(qos: .utility).async { r.hide() }
+                if cornerParkBundles.contains(prev.bundleIdentifier) {
+                    let pid = prevRunning.processIdentifier
+                    parkAppsInCorner(
+                        [(prevRunning, cachedMainWindows[pid], cachedMainWindowIDs[pid])],
+                        fallbackSize: contentFrame.size,
+                        screenFrames: NSScreen.screens.map(\.frame)
+                    )
+                } else {
+                    DispatchQueue.global(qos: .utility).async {
+                        prevRunning.hide()
+                    }
+                    let prevBundle = prev.bundleIdentifier
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                        guard let self, self.selectedApp?.bundleIdentifier != prevBundle else { return }
+                        if let r = prev.runningApplication(), !r.isHidden {
+                            DispatchQueue.global(qos: .utility).async { r.hide() }
+                        }
                     }
                 }
             }
@@ -1211,16 +1248,21 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    if self.selectionEpoch != epoch {
-                        if let current = self.selectedApp, let curRun = current.runningApplication() {
-                            if !curRun.isActive {
-                                curRun.activate(options: [])
-                                if let curWin = self.observedWindow {
-                                    AccessibilityHelper.raiseWindow(curWin)
-                                }
+                    // Only restore the newer selectedApp if the stale reopen actually stole frontmost focus;
+                    // never yank focus away if the user is typing in WeChat or another unrelated application.
+                    if self.selectionEpoch != epoch,
+                       running.isActive,
+                       let current = self.selectedApp,
+                       current.bundleIdentifier != app.bundleIdentifier,
+                       let curRun = current.runningApplication(),
+                       !curRun.isHidden {
+                        if !curRun.isActive {
+                            curRun.activate(options: [])
+                            if let curWin = self.observedWindow {
+                                AccessibilityHelper.raiseWindow(curWin)
                             }
-                            self.sidebarController?.orderBesideActiveApp(relativeTo: self.observedWindowID, activePID: self.observedPID)
                         }
+                        self.sidebarController?.orderBesideActiveApp(relativeTo: self.observedWindowID, activePID: self.observedPID)
                     }
                 }
             }
@@ -1495,7 +1537,10 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 }
 
                 usleep(20_000)
-                guard gate.current == gen else { return }
+                guard gate.current == gen,
+                      !entry.running.isHidden,
+                      !entry.running.isTerminated,
+                      !entry.running.isActive else { return }
                 if let after = wid.flatMap({ AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }),
                    !WindowParkPlanner.isWindowParked(after, screens: screenFrames) {
                     AccessibilityHelper.setWindowCocoaFrame(win, cocoaRect: parkRect, setSize: true, isCrossDisplay: true)
@@ -1668,7 +1713,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     /// Called when user clicks ChatDeck in the Dock or Cmd+Tabs to ChatDeck.
     func handleChatDeckBecameActive() {
-        guard !isAuxiliaryWindowOpen else { return }
+        guard !hasVisibleAuxiliaryWindow else { return }
 
         // Never interrupt an active drag, active follow, or our own transitions!
         if Date() < suppressExternalActivationUntil || isPrimaryMouseButtonDown {
@@ -1963,7 +2008,13 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                             return
                         }
                         cachedMainWindows[running.processIdentifier] = AXElementBox(newMain)
-                        attachAndFocusRunningApp(app, running: running, previousApp: nil)
+                        // Only steal/snap focus if this app or ChatDeck is currently frontmost;
+                        // never interrupt typing in another application when a background chat window spawns.
+                        if running.isActive || NSApp.isActive {
+                            attachAndFocusRunningApp(app, running: running, previousApp: nil)
+                        } else {
+                            attachAXObserver(for: running.processIdentifier, window: newMain)
+                        }
                     }
                 }
             }
@@ -2068,6 +2119,9 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 updateStageState(.noWindow(app))
             }
         } else if observedWindow == nil, stageState != .hidden && stageState != .needsAccessibility {
+            // Only auto-attach if the target chat app itself or ChatDeck is frontmost;
+            // never steal focus while the user is typing in WeChat or another app.
+            guard running.isActive || NSApp.isActive else { return }
             if let found = AccessibilityHelper.findMainWindow(for: running, cachedWindow: nil, preferredFrame: contentFrame),
                !AccessibilityHelper.isWindowMinimized(found) {
                 attachAndFocusRunningApp(app, running: running, previousApp: nil)
@@ -2118,8 +2172,20 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
         // Reject stale late-finishing unhides (notably Qt WeChat 4.x finishing ~480ms after user already switched away!)
         if let cancelUntil = cancelledUnhides[bundleID], Date() < cancelUntil, selectedApp?.bundleIdentifier != bundleID {
-            DispatchQueue.global(qos: .utility).async { running.hide() }
-            if let current = selectedApp, let curRun = current.runningApplication() {
+            if cornerParkBundles.contains(bundleID) {
+                let pid = running.processIdentifier
+                parkAppsInCorner(
+                    [(running, cachedMainWindows[pid], cachedMainWindowIDs[pid])],
+                    fallbackSize: contentFrame.size,
+                    screenFrames: NSScreen.screens.map(\.frame)
+                )
+            } else {
+                DispatchQueue.global(qos: .utility).async { running.hide() }
+            }
+            if running.isActive,
+               let current = selectedApp,
+               let curRun = current.runningApplication(),
+               !curRun.isHidden {
                 suppressExternalActivationUntil = Date().addingTimeInterval(0.35)
                 if !curRun.isActive {
                     curRun.activate(options: [])
@@ -2133,9 +2199,18 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
 
         if Date() < suppressExternalActivationUntil {
+            // Fast path when the app we just activated finishes activating.
             if selectedApp?.bundleIdentifier == bundleID {
                 sidebarController?.orderBesideActiveApp(relativeTo: observedWindowID, activePID: observedPID)
-            } else if let current = selectedApp, let curRun = current.runningApplication(), !curRun.isHidden {
+                return
+            }
+            // Only guard against macOS fallback bounce while an async app switch (`launchPollTask`) is
+            // still in flight; once settled, ALWAYS honor a genuine user switch to another managed app
+            // (never kick the user out of WeChat back to the previous app or leave `selectedAppID` stale!).
+            if launchPollTask != nil,
+               let current = selectedApp,
+               let curRun = current.runningApplication(),
+               !curRun.isHidden {
                 if !curRun.isActive {
                     curRun.activate(options: [])
                     if let curWin = observedWindow {
@@ -2143,8 +2218,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     }
                 }
                 sidebarController?.orderBesideActiveApp(relativeTo: observedWindowID, activePID: observedPID)
+                return
             }
-            return
         }
 
         // User clicked a notification, Menu Bar item, Dock icon, or Cmd+Tab for this chat app!
@@ -2203,16 +2278,20 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     // Snap synchronously (position-first, 1 IPC on same size) immediately — never skip while mouseDown
                     // from a Notification/MenuBar/Dock click is still held, and never leave baseline stale!
                     applyContentFrameSync(to: mainWin)
+                    let actions = syncController.beginProgrammaticShellMove(
+                        newWorkspaceFrame: nil,
+                        preMoveAppFrame: preFrame,
+                        isAppSwitch: true,
+                        pushToActiveApp: true,
+                        initialPush: false,
+                        now: nowTime
+                    )
+                    executeSyncActions(actions)
+                } else {
+                    // Already aligned in place (e.g. stacked WeChat/Telegram): stay `.idle` with baseline noted
+                    // so we emit ZERO post-switch AX writes while the user starts typing!
+                    syncController.resetToIdle(observedAppFrame: preFrame)
                 }
-                let actions = syncController.beginProgrammaticShellMove(
-                    newWorkspaceFrame: nil,
-                    preMoveAppFrame: preFrame,
-                    isAppSwitch: true,
-                    pushToActiveApp: true,
-                    initialPush: false,
-                    now: nowTime
-                )
-                executeSyncActions(actions)
             } else if case .idle = syncController.mode, syncController.lastObservedAppFrame == nil {
                 syncController.noteObservedAppBaseline(currentObservedAppLiveFrame())
             }

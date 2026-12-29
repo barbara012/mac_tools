@@ -171,6 +171,9 @@ final class HotkeyManager {
 
     /// Runs synchronously on the main runloop (where the tap is attached).
     private nonisolated static func handlePotentialSwitchEvent(_ event: CGEvent) -> Bool {
+        // Ignore key-repeat events so holding a digit/modifier never rapid-switches across chat apps.
+        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return false }
+
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         guard let numberIndex = digitIndex(for: keyCode) else { return false }
 

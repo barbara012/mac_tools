@@ -78,16 +78,13 @@ final class DockBadgeMonitor: ObservableObject {
     // MARK: - Badge Fetching (LaunchServices Primary + Dock AX Fallback)
 
     private nonisolated static func fetchBadges(for managedApps: [ManagedApp], allowAXFallback: Bool) -> [String: String] {
-        var result = LaunchServicesBadgeReader.shared.fetchBadges(for: managedApps)
+        let lsReader = LaunchServicesBadgeReader.shared
+        let result = lsReader.fetchBadges(for: managedApps)
 
-        if allowAXFallback {
-            let missingApps = managedApps.filter { result[$0.bundleIdentifier] == nil }
-            if !missingApps.isEmpty {
-                let dockFallback = fetchDockAXBadges(for: missingApps)
-                for (bid, badge) in dockFallback where result[bid] == nil {
-                    result[bid] = badge
-                }
-            }
+        // Only fall back to Dock Accessibility tree traversal if LaunchServices private APIs are unavailable.
+        // Previously, any app with 0 unread messages (`result[bid] == nil`) triggered a full Dock AX scan every 1.2s!
+        if allowAXFallback && !lsReader.isAvailable {
+            return fetchDockAXBadges(for: managedApps)
         }
 
         return result
@@ -181,6 +178,10 @@ private final class LaunchServicesBadgeReader: @unchecked Sendable {
     private let createASNWithPid: ASNCreateWithPidFn?
     private let copyRunningApps: CopyRunningAppsFn?
     private let copyAppInfo: CopyAppInfoFn?
+
+    var isAvailable: Bool {
+        copyAppInfo != nil && (createASNWithPid != nil || copyRunningApps != nil)
+    }
 
     /// `kLSDefaultSessionID` (-2) targets the current logged-in Aqua session.
     private let defaultSessionID: Int32 = -2

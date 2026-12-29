@@ -64,8 +64,9 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
+        win.isRestorable = false
         win.level = .normal
-        win.collectionBehavior = [.managed, .participatesInCycle]
+        win.collectionBehavior = [.managed, .ignoresCycle]
         win.tabbingMode = .disallowed
         win.minSize = NSSize(width: AppSettings.minimumContentWidth, height: AppSettings.minimumHeight)
 

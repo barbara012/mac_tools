@@ -34,6 +34,11 @@ public struct WindowSyncConfig: Sendable, Equatable {
     public var interruptSettleDragThreshold: CGFloat
     /// Debounce after idle external move (e.g. window manager snap) before persisting workspace frame (seconds).
     public var idleExternalPersistDebounce: TimeInterval
+    /// Minimum idle external displacement before hiding/parking stacked background apps (points).
+    /// Prevents tiny 0.5-7pt relayout jiggles while typing from hiding/parking WeChat or running pre-sync.
+    public var idleHideStackedThreshold: CGFloat
+    /// Minimum live-frame delta required while mouse is down to promote `.idle` into `.followingApp` (points).
+    public var followAppStartThreshold: CGFloat
 
     public init(
         minimumContentWidth: CGFloat = 520,
@@ -53,7 +58,9 @@ public struct WindowSyncConfig: Sendable, Equatable {
         titlebarLockMatchTolerance: CGFloat = 6.0,
         predictionClampTolerance: CGFloat = 14.0,
         interruptSettleDragThreshold: CGFloat = 6.0,
-        idleExternalPersistDebounce: TimeInterval = 0.14
+        idleExternalPersistDebounce: TimeInterval = 0.14,
+        idleHideStackedThreshold: CGFloat = 8.0,
+        followAppStartThreshold: CGFloat = 2.0
     ) {
         self.minimumContentWidth = minimumContentWidth
         self.minimumHeight = minimumHeight
@@ -73,6 +80,8 @@ public struct WindowSyncConfig: Sendable, Equatable {
         self.predictionClampTolerance = predictionClampTolerance
         self.interruptSettleDragThreshold = interruptSettleDragThreshold
         self.idleExternalPersistDebounce = idleExternalPersistDebounce
+        self.idleHideStackedThreshold = idleHideStackedThreshold
+        self.followAppStartThreshold = followAppStartThreshold
     }
 }
 
@@ -96,6 +105,7 @@ public struct ShellSettleState: Equatable, Sendable {
     public var convergedSince: TimeInterval?
     public var lastPushAt: TimeInterval
     public var retryCount: Int
+    public var lastRetryAppFrame: CGRect?
     public var lastSampledAppFrame: CGRect?
     public var lastSampleChangedAt: TimeInterval
     public var isAppSwitch: Bool
@@ -489,6 +499,7 @@ public final class WindowSyncController {
             convergedSince: nil,
             lastPushAt: now,
             retryCount: 0,
+            lastRetryAppFrame: nil,
             lastSampledAppFrame: nil,
             lastSampleChangedAt: now,
             isAppSwitch: true,
@@ -569,6 +580,7 @@ public final class WindowSyncController {
             convergedSince: nil,
             lastPushAt: initialPush ? now : (now - config.settleRetryInterval),
             retryCount: 0,
+            lastRetryAppFrame: nil,
             lastSampledAppFrame: nil,
             lastSampleChangedAt: now,
             isAppSwitch: isAppSwitch,
@@ -730,6 +742,40 @@ public final class WindowSyncController {
             settle.convergedSince = nil
 
             if now < settle.deadline {
+                // Early deterministic-clamp convergence: if a previous retry produced zero frame movement and
+                // the app is already stationary at a valid min-size/screen-edge clamp on the target display,
+                // adopt once immediately instead of firing 3-4 redundant AX writes while the user is typing.
+                let isStationary = (now - settle.lastSampleChangedAt) >= 0.08
+                if settle.retryCount >= 1,
+                   let prevRetryFrame = settle.lastRetryAppFrame,
+                   (now - settle.lastPushAt) >= config.settleRetryInterval,
+                   Self.frameDelta(liveFrame, prevRetryFrame) <= 1.0,
+                   Self.isPlausibleClampedResult(
+                       actual: liveFrame,
+                       target: settle.targetContentFrame,
+                       preMove: settle.preMoveAppFrame,
+                       isStationary: isStationary,
+                       onSameDisplay: isActiveAppOnTargetDisplay,
+                       minimumWidth: config.minimumObservedAppWidth,
+                       minimumHeight: config.minimumObservedAppHeight
+                   ),
+                   let proposed = workspaceFrameFromAppFrame(liveFrame) {
+                    lastObservedAppFrame = liveFrame
+                    settleDragProbe = nil
+                    mode = .idle
+                    workspaceFrame = proposed
+                    return [
+                        .applyOwnWindows(
+                            workspaceFrame: workspaceFrame,
+                            sidebarFrame: sidebarFrame,
+                            contentFrame: contentFrame,
+                            updateSidebar: true,
+                            updateStage: true
+                        ),
+                        .schedulePersistWorkspace(workspaceFrame: workspaceFrame, contentFrame: contentFrame)
+                    ]
+                }
+
                 var actions: [WindowSyncAction] = []
                 // Never fire a settle retry push while the user is actively holding/dragging the chat app window!
                 let userActivelyDraggingApp = (settleDragProbe != nil) && isMouseDown
@@ -743,6 +789,7 @@ public final class WindowSyncController {
                     && settle.retryCount < config.maxSettleRetries {
                     settle.retryCount += 1
                     settle.lastPushAt = now
+                    settle.lastRetryAppFrame = liveFrame
                     if settle.retryCount == 2,
                        let pre = settle.preMoveAppFrame,
                        Self.frameDelta(liveFrame, pre) <= 2.0 {
@@ -824,8 +871,10 @@ public final class WindowSyncController {
 
                 // Hardware mouse button is held OUTSIDE ChatDeck's own windows and the active chat app moved/resized:
                 // promote immediately into `.followingApp` so any WindowServer sidebar clamping at display seams is
-                // 100% locked out for the entire drag!
-                if isMouseDown && !isPointerDownInOwnWindow && !isOwnWindowInLiveResize {
+                // 100% locked out for the entire drag! Require >= followAppStartThreshold so subpixel relayouts
+                // while clicking/selecting text inside the chat app never false-trigger drag tracking.
+                if isMouseDown && !isPointerDownInOwnWindow && !isOwnWindowInLiveResize
+                    && movedFromBaseline >= config.followAppStartThreshold {
                     return promoteToFollowingApp(
                         startMouse: currentMouseLocation,
                         startAppFrame: liveFrame,
@@ -945,7 +994,9 @@ public final class WindowSyncController {
                 let winDY = liveFrame.origin.y - follow.dragStartAppFrame.origin.y
                 let mouseDX = mousePoint.x - follow.dragStartMouse.x
                 let mouseDY = mousePoint.y - follow.dragStartMouse.y
-                if abs(winDX - mouseDX) < config.titlebarLockMatchTolerance
+                if hypot(winDX, winDY) >= 3.0
+                    && hypot(mouseDX, mouseDY) >= 3.0
+                    && abs(winDX - mouseDX) < config.titlebarLockMatchTolerance
                     && abs(winDY - mouseDY) < config.titlebarLockMatchTolerance {
                     follow.lockedGrabOffset = CGPoint(
                         x: follow.dragStartAppFrame.origin.x - follow.dragStartMouse.x,
@@ -1025,24 +1076,32 @@ public final class WindowSyncController {
 
     private func applyIdleExternalAppMove(liveFrame: CGRect, now: TimeInterval) -> [WindowSyncAction] {
         lastObservedAppFrame = liveFrame
-        guard let proposed = workspaceFrameFromAppFrame(liveFrame),
-              Self.frameDelta(proposed, workspaceFrame) >= 0.25 else {
+        guard let proposed = workspaceFrameFromAppFrame(liveFrame) else {
+            return []
+        }
+        let workspaceDelta = Self.frameDelta(proposed, workspaceFrame)
+        guard workspaceDelta >= 0.25 else {
             return []
         }
 
         workspaceFrame = proposed
         lastIdleExternalMoveAt = now
         needsPersistAfterIdleMove = true
-        return [
-            .hideStackedAppsIfNeeded,
-            .applyOwnWindows(
-                workspaceFrame: workspaceFrame,
-                sidebarFrame: sidebarFrame,
-                contentFrame: contentFrame,
-                updateSidebar: true,
-                updateStage: true
-            )
-        ]
+
+        var actions: [WindowSyncAction] = []
+        // Only hide/park stacked background apps when the window actually relocated or resized noticeably;
+        // sub-8pt relayout tweaks while typing must never hide/park WeChat or trigger pre-sync.
+        if workspaceDelta >= config.idleHideStackedThreshold {
+            actions.append(.hideStackedAppsIfNeeded)
+        }
+        actions.append(.applyOwnWindows(
+            workspaceFrame: workspaceFrame,
+            sidebarFrame: sidebarFrame,
+            contentFrame: contentFrame,
+            updateSidebar: true,
+            updateStage: true
+        ))
+        return actions
     }
 
     private func workspaceFrameFromAppFrame(_ appCocoaFrame: CGRect) -> CGRect? {

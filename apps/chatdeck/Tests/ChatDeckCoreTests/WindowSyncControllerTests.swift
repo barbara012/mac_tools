@@ -960,4 +960,116 @@ final class WindowSyncControllerTests: XCTestCase {
         }
         XCTAssertEqual(controller.workspaceFrame.origin.y, 230)
     }
+
+    // MARK: - 16. Small Idle Relayout While Typing Must Not Hide/Park Stacked Apps
+
+    func testSmallIdleRelayoutWhileTypingDoesNotHideStackedApps() {
+        let controller = makeController()
+        var t: TimeInterval = 1600.0
+
+        // 1.5pt relayout tweak (e.g. Qt/Electron input bar or DPI rounding) while idle
+        let tinyRelayout = CGRect(x: 172, y: 101.5, width: 1000, height: 700)
+        let smallActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: tinyRelayout,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: false,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: .zero
+        )
+        XCTAssertFalse(
+            smallActions.contains(.hideStackedAppsIfNeeded),
+            "Sub-8pt idle relayout while typing must NOT hide/park stacked background apps!"
+        )
+        XCTAssertTrue(smallActions.contains { if case .applyOwnWindows = $0 { return true }; return false })
+
+        // Real window-manager snap (>= 8pt move) DOES hide stacked background apps
+        t += 0.05
+        let realMove = CGRect(x: 240, y: 101.5, width: 1000, height: 700)
+        let bigActions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: realMove,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: false,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: .zero
+        )
+        XCTAssertTrue(bigActions.contains(.hideStackedAppsIfNeeded))
+    }
+
+    // MARK: - 17. Subpixel Relayout During Text Selection Does Not Promote to FollowingApp
+
+    func testSubpixelRelayoutDuringTextSelectionDoesNotPromoteToFollowingApp() {
+        let controller = makeController()
+        let t: TimeInterval = 1700.0
+
+        // User holds mouse button down to highlight text inside chat app while frame jiggles 1.0pt
+        let jitteredApp = CGRect(x: 172, y: 101.0, width: 1000, height: 700)
+        let actions = controller.tickVSync(
+            now: t,
+            activeAppLiveFrame: jitteredApp,
+            isActiveAppResizable: true,
+            hasActiveNativeWindow: true,
+            isAXPusherIdle: true,
+            isMouseDown: true,
+            isOwnWindowInLiveResize: false,
+            currentMouseLocation: CGPoint(x: 420, y: 380)
+        )
+        XCTAssertEqual(controller.mode, .idle, "1pt jiggle during text selection must stay .idle, not enter .followingApp")
+        XCTAssertFalse(actions.contains(.hideStackedAppsIfNeeded))
+    }
+
+    // MARK: - 18. Deterministic Min-Size Clamp Settles Early Without Hammering 5 AX Retries
+
+    func testDeterministicClampSettlesEarlyWithoutHammeringFiveAXRetries() {
+        let controller = WindowSyncController(
+            workspaceFrame: CGRect(x: 500, y: 300, width: 672, height: 480),
+            sidebarWidth: sidebarWidth
+        )
+        var t: TimeInterval = 1800.0
+        let oldAppOrigin = CGRect(x: 100, y: 100, width: 700, height: 520)
+
+        _ = controller.beginProgrammaticShellMove(
+            newWorkspaceFrame: nil,
+            preMoveAppFrame: oldAppOrigin,
+            isAppSwitch: true,
+            pushToActiveApp: true,
+            initialPush: true,
+            now: t
+        )
+
+        // App accepted top-left (572, maxY=780) and deterministically clamped to min size 700x520 (y=260).
+        let minSizeClamped = CGRect(x: 572, y: 260, width: 700, height: 520)
+        var retryPushCount = 0
+        var settledAt: TimeInterval?
+
+        for _ in 0..<125 {
+            t += 0.01
+            let actions = controller.tickVSync(
+                now: t,
+                activeAppLiveFrame: minSizeClamped,
+                isActiveAppResizable: true,
+                hasActiveNativeWindow: true,
+                isAXPusherIdle: true,
+                isMouseDown: false,
+                isOwnWindowInLiveResize: false,
+                currentMouseLocation: .zero
+            )
+            if actions.contains(where: { if case .pushActiveApp = $0 { return true }; return false }) {
+                retryPushCount += 1
+            }
+            if controller.mode == .idle, settledAt == nil {
+                settledAt = t - 1800.0
+            }
+        }
+
+        XCTAssertEqual(retryPushCount, 1, "Deterministic clamp should settle after 1 retry instead of hammering 5 AX writes while typing")
+        XCTAssertNotNil(settledAt)
+        XCTAssertLessThan(settledAt ?? 99, 0.40, "Should adopt deterministic clamp well before the 1.10s timeout")
+        XCTAssertEqual(controller.workspaceFrame, CGRect(x: 500, y: 260, width: 772, height: 520))
+    }
 }

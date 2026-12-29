@@ -72,13 +72,14 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = true
+        panel.becomesKeyOnlyIfNeeded = false
         panel.isReleasedWhenClosed = false
+        panel.isRestorable = false
         panel.level = .normal
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
-        panel.collectionBehavior = [.managed, .participatesInCycle]
+        panel.collectionBehavior = [.managed, .ignoresCycle]
         panel.tabbingMode = .disallowed
 
         // Hide default macOS titlebar buttons; SidebarView renders compact centered traffic lights for narrow width.
@@ -126,40 +127,37 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Raises the sidebar directly alongside the active chat app WITHOUT activating ChatDeck,
-    /// stealing keyboard focus, or jumping above the active app's window / IME candidate panel.
-    func orderBesideActiveApp(relativeTo activeWindowID: CGWindowID? = nil, activePID: pid_t? = nil) {
+    /// Brings the sidebar visibly alongside the active chat app WITHOUT activating ChatDeck,
+    /// stealing keyboard focus, or performing redundant WindowServer ordering calls.
+    func orderBesideActiveApp(
+        relativeTo activeWindowID: CGWindowID? = nil,
+        activePID: pid_t? = nil,
+        onlyIfFrontmost: Bool = false
+    ) {
         updateSizeConstraints()
         guard !panel.isMiniaturized else { return }
+
+        // For delayed/async callers (e.g. post-drag save or background pre-sync), never order the sidebar
+        // forward if the user has already switched to a different application.
+        if onlyIfFrontmost,
+           let activePID,
+           let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           frontPID != activePID && frontPID != getpid() {
+            return
+        }
 
         if let activeWID = activeWindowID, activeWID != 0 {
             let panelWID = CGWindowID(max(0, panel.windowNumber))
             if panel.isVisible,
                panelWID != 0,
-               AccessibilityHelper.isWindowDirectlyBehind(
+               AccessibilityHelper.isWindowAdjacentInZOrder(
                    windowID: panelWID,
                    relativeTo: activeWID,
                    anchorOwnerPID: activePID
                ) {
-                // Already cleanly stacked immediately behind the active chat window — skip redundant WindowServer call.
+                // Already visibly stacked right beside the active chat window with no app between them.
                 return
             }
-
-            panel.order(.below, relativeTo: Int(activeWID))
-
-            // Verify cross-process relative ordering succeeded (handles Spaces/first-show edge cases);
-            // fallback is still focus-safe because `SidebarPanel.canBecomeKey == false`.
-            let postPanelWID = CGWindowID(max(0, panel.windowNumber))
-            if !panel.isVisible
-                || postPanelWID == 0
-                || !AccessibilityHelper.isWindowDirectlyBehind(
-                    windowID: postPanelWID,
-                    relativeTo: activeWID,
-                    anchorOwnerPID: activePID
-                ) {
-                panel.orderFrontRegardless()
-            }
-            return
         }
 
         panel.orderFrontRegardless()

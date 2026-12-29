@@ -255,9 +255,10 @@ enum AccessibilityHelper {
         return (info[kCGWindowIsOnscreen as String] as? Bool) == true
     }
 
-    /// Single-pass WindowServer Z-order check verifying `windowID` is on screen, strictly behind
-    /// `anchorWindowID`, and has NO unrelated layer-0 app window sandwiched between them.
-    static func isWindowDirectlyBehind(
+    /// Single-pass WindowServer Z-order check verifying both `windowID` and `anchorWindowID` are on screen
+    /// and NO unrelated layer-0 app window is sandwiched between them (regardless of whether `windowID` sits
+    /// directly above or directly below `anchorWindowID`, since macOS blocks cross-process `order(.below)`).
+    static func isWindowAdjacentInZOrder(
         windowID: CGWindowID,
         relativeTo anchorWindowID: CGWindowID,
         anchorOwnerPID: pid_t?
@@ -268,25 +269,32 @@ enum AccessibilityHelper {
         }
 
         let ownPID = getpid()
-        var foundAnchor = false
+        var foundFirst = false
+        var waitingForID: CGWindowID = 0
 
         for info in list {
             guard let num = info[kCGWindowNumber as String] as? UInt32 else { continue }
-            if num == anchorWindowID {
-                foundAnchor = true
+            if !foundFirst {
+                if num == anchorWindowID {
+                    foundFirst = true
+                    waitingForID = windowID
+                } else if num == windowID {
+                    foundFirst = true
+                    waitingForID = anchorWindowID
+                }
                 continue
             }
-            if num == windowID {
-                return foundAnchor
+
+            if num == waitingForID {
+                return true
             }
-            if foundAnchor {
-                let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
-                guard layer == 0 else { continue }
-                let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t
-                if ownerPID != ownPID && (anchorOwnerPID == nil || ownerPID != anchorOwnerPID) {
-                    // Another application's normal window sits between anchorWindowID and windowID.
-                    return false
-                }
+
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            guard layer == 0 else { continue }
+            let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t
+            if ownerPID != ownPID && (anchorOwnerPID == nil || ownerPID != anchorOwnerPID) {
+                // Another application's normal window sits between anchorWindowID and windowID.
+                return false
             }
         }
         return false
