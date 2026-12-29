@@ -39,7 +39,9 @@ strip -u -r "$APP_DIR/Contents/MacOS/LunaCal" 2>/dev/null || strip "$APP_DIR/Con
 cp "$PROJECT_DIR/Sources/LunaCal/Resources/china_holidays.json" "$APP_DIR/Contents/Resources/china_holidays.json"
 
 echo "==> Generating macOS .icns app icon..."
-swift "$PROJECT_DIR/scripts/generate_icon.swift" "$APP_DIR/Contents/Resources/AppIcon.icns"
+swift "$PROJECT_DIR/scripts/generate_icon.swift" \
+    "$PROJECT_DIR/assets/app_icon.jpg" \
+    "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -63,9 +65,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.2</string>
+    <string>1.1.3</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
