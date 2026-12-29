@@ -1,0 +1,131 @@
+name: 'Build & Release macOS Apps'
+description: 'Incremental arm64 macOS build, unit tests, DMG verification, artifact upload, and GitHub Release publishing.'
+
+inputs:
+  gh_token:
+    description: 'GitHub token for release lookup and publishing'
+    required: true
+  event_before:
+    description: 'Base SHA from push event'
+    required: false
+    default: ''
+  pr_base_sha:
+    description: 'Base SHA from pull_request event'
+    required: false
+    default: ''
+  release_tag:
+    description: 'Optional manual release_tag input'
+    required: false
+    default: ''
+  force_full_build:
+    description: 'Whether to rebuild every app instead of reusing previous DMGs'
+    required: false
+    default: 'false'
+  apps:
+    description: 'Optional space-separated app IDs to build'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Ensure build scripts are executable
+      shell: bash
+      run: |
+        chmod +x install.sh scripts/package_all.sh scripts/detect_changed_apps.sh scripts/prepare_incremental_ci.sh
+        find apps -path '*/scripts/*' -type f -exec chmod +x {} +
+
+    - name: Plan incremental build & fetch reusable previous release DMGs
+      id: plan
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh_token }}
+        EVENT_BEFORE: ${{ inputs.event_before }}
+        PR_BASE_SHA: ${{ inputs.pr_base_sha }}
+        INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        INPUT_FORCE_FULL_BUILD: ${{ inputs.force_full_build }}
+        INPUT_APPS: ${{ inputs.apps }}
+      run: bash scripts/prepare_incremental_ci.sh
+
+    - name: Setup Go (only when a changed app requires Go)
+      if: steps.plan.outputs.needs_go == 'true' && hashFiles('apps/**/go.mod') != ''
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: apps/iced-americano/core-go/go.mod
+        cache: true
+        cache-dependency-path: apps/**/go.sum
+
+    - name: Show toolchain versions
+      if: steps.plan.outputs.build_count != '0'
+      shell: bash
+      run: |
+        sw_vers
+        uname -m
+        xcodebuild -version
+        swift --version
+        if command -v go >/dev/null 2>&1; then go version; fi
+
+    - name: Build, test & package changed apps
+      if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ steps.plan.outputs.release_tag }}
+        IS_RELEASE: ${{ steps.plan.outputs.is_release }}
+        USE_REUSE_DIR: ${{ steps.plan.outputs.use_reuse_dir }}
+        BUILD_APPS: ${{ steps.plan.outputs.build_apps }}
+        BUILD_COUNT: ${{ steps.plan.outputs.build_count }}
+      run: |
+        if [ "$IS_RELEASE" = "true" ] && [ "$USE_REUSE_DIR" = "true" ]; then
+          if [ "$BUILD_COUNT" = "0" ]; then
+            bash scripts/package_all.sh --reuse-dir prev-release --reuse-all
+          else
+            # shellcheck disable=SC2086
+            bash scripts/package_all.sh --reuse-dir prev-release $BUILD_APPS
+          fi
+        elif [ "$IS_RELEASE" = "true" ]; then
+          bash scripts/package_all.sh
+        else
+          # Non-release push/PR: build & test only changed app(s)
+          # shellcheck disable=SC2086
+          bash scripts/package_all.sh $BUILD_APPS
+        fi
+
+    - name: Skip compilation on non-app changes
+      if: steps.plan.outputs.is_release != 'true' && steps.plan.outputs.build_count == '0'
+      shell: bash
+      run: echo "✅ No app source changes detected since base commit; static checks passed."
+
+    - name: Verify generated DMGs
+      if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
+      shell: bash
+      run: |
+        for dmg in release-dist/*.dmg; do
+          echo "Verifying $dmg..."
+          hdiutil verify "$dmg"
+        done
+
+    - name: Upload build artifacts
+      if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
+      uses: actions/upload-artifact@v4
+      with:
+        name: mac-tools-arm64-installers
+        path: |
+          release-dist/*.dmg
+          release-dist/MacTools-arm64.zip
+          release-dist/SHA256SUMS.txt
+          release-dist/versions.json
+        retention-days: 30
+        if-no-files-found: ignore
+
+    - name: Publish GitHub Release
+      if: steps.plan.outputs.is_release == 'true'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ steps.plan.outputs.release_tag }}
+        name: mac_tools ${{ steps.plan.outputs.release_tag }}
+        body_path: release-dist/RELEASE_NOTES.md
+        files: |
+          release-dist/*.dmg
+          release-dist/MacTools-arm64.zip
+          release-dist/SHA256SUMS.txt
+          release-dist/versions.json

@@ -25,9 +25,9 @@ on:
         required: false
         default: ''
       macos_runner:
-        description: 'Optional macOS runner label override (default: macos-latest)'
+        description: 'Primary macOS arm64 runner label (default: macos-15; auto-falls back to macos-26 if unacquired)'
         required: false
-        default: 'macos-latest'
+        default: 'macos-15'
 
 permissions:
   contents: write
@@ -42,6 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_macos_build: ${{ steps.route.outputs.run_macos_build }}
+      primary_runner: ${{ steps.route.outputs.primary_runner }}
+      fallback_runner: ${{ steps.route.outputs.fallback_runner }}
 
     steps:
       - name: Checkout repository
@@ -56,12 +58,13 @@ jobs:
           bash scripts/package_all.sh --check
           bash install.sh --list
 
-      - name: Decide whether a macOS runner is required
+      - name: Decide whether a macOS runner is required & select runner pools
         id: route
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          INPUT_MACOS_RUNNER: ${{ github.event.inputs.macos_runner }}
         run: |
           RUN_MACOS="false"
           REASON="push to main runs fast Ubuntu preflight only; macOS runners are reserved for release tags, app PRs, and manual dispatch"
@@ -85,112 +88,75 @@ jobs:
             fi
           fi
 
+          PRIMARY_RUNNER="${INPUT_MACOS_RUNNER:-macos-15}"
+          if [ "$PRIMARY_RUNNER" = "macos-15" ]; then
+            FALLBACK_RUNNER="macos-26"
+          else
+            FALLBACK_RUNNER="macos-15"
+          fi
+
           echo "==> macOS build required: ${RUN_MACOS} (${REASON})"
-          echo "run_macos_build=${RUN_MACOS}" >> "$GITHUB_OUTPUT"
+          echo "==> Runner routing: primary=${PRIMARY_RUNNER}, fallback=${FALLBACK_RUNNER}"
+          {
+            echo "run_macos_build=${RUN_MACOS}"
+            echo "primary_runner=${PRIMARY_RUNNER}"
+            echo "fallback_runner=${FALLBACK_RUNNER}"
+          } >> "$GITHUB_OUTPUT"
 
   build-and-package:
-    name: Build arm64 macOS DMGs
+    name: Build arm64 macOS DMGs (${{ needs.preflight.outputs.primary_runner }})
     needs: preflight
     if: needs.preflight.outputs.run_macos_build == 'true'
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    runs-on: ${{ needs.preflight.outputs.primary_runner }}
+    outputs:
+      runner_acquired: ${{ steps.acquired.outputs.started }}
 
     steps:
+      - name: Mark hosted runner acquired
+        id: acquired
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository (full history for incremental diff)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Ensure build scripts are executable
-        run: |
-          chmod +x install.sh scripts/package_all.sh scripts/detect_changed_apps.sh scripts/prepare_incremental_ci.sh
-          find apps -path '*/scripts/*' -type f -exec chmod +x {} +
-
-      - name: Plan incremental build & fetch reusable previous release DMGs
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_BEFORE: ${{ github.event.before }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
-          INPUT_FORCE_FULL_BUILD: ${{ github.event.inputs.force_full_build }}
-          INPUT_APPS: ${{ github.event.inputs.apps }}
-        run: bash scripts/prepare_incremental_ci.sh
-
-      - name: Setup Go (only when a changed app requires Go)
-        if: steps.plan.outputs.needs_go == 'true' && hashFiles('apps/**/go.mod') != ''
-        uses: actions/setup-go@v5
+      - name: Build, test, package & publish
+        uses: ./.github/actions/build-macos
         with:
-          go-version-file: apps/iced-americano/core-go/go.mod
-          cache: true
-          cache-dependency-path: apps/**/go.sum
+          gh_token: ${{ github.token }}
+          event_before: ${{ github.event.before }}
+          pr_base_sha: ${{ github.event.pull_request.base.sha }}
+          release_tag: ${{ github.event.inputs.release_tag }}
+          force_full_build: ${{ github.event.inputs.force_full_build || 'false' }}
+          apps: ${{ github.event.inputs.apps }}
 
-      - name: Show toolchain versions
-        if: steps.plan.outputs.build_count != '0'
-        run: |
-          sw_vers
-          uname -m
-          xcodebuild -version
-          swift --version
-          if command -v go >/dev/null 2>&1; then go version; fi
+  build-and-package-fallback:
+    name: Build arm64 macOS DMGs (fallback ${{ needs.preflight.outputs.fallback_runner }})
+    needs: [preflight, build-and-package]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.run_macos_build == 'true' &&
+      (needs.build-and-package.result == 'failure' || needs.build-and-package.result == 'cancelled') &&
+      needs.build-and-package.outputs.runner_acquired != 'true'
+    runs-on: ${{ needs.preflight.outputs.fallback_runner }}
 
-      - name: Build, test & package changed apps
-        if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
-        env:
-          RELEASE_TAG: ${{ steps.plan.outputs.release_tag }}
-          IS_RELEASE: ${{ steps.plan.outputs.is_release }}
-          USE_REUSE_DIR: ${{ steps.plan.outputs.use_reuse_dir }}
-          BUILD_APPS: ${{ steps.plan.outputs.build_apps }}
-          BUILD_COUNT: ${{ steps.plan.outputs.build_count }}
-        run: |
-          if [ "$IS_RELEASE" = "true" ] && [ "$USE_REUSE_DIR" = "true" ]; then
-            if [ "$BUILD_COUNT" = "0" ]; then
-              bash scripts/package_all.sh --reuse-dir prev-release --reuse-all
-            else
-              # shellcheck disable=SC2086
-              bash scripts/package_all.sh --reuse-dir prev-release $BUILD_APPS
-            fi
-          elif [ "$IS_RELEASE" = "true" ]; then
-            bash scripts/package_all.sh
-          else
-            # Non-release push/PR: build & test only changed app(s)
-            # shellcheck disable=SC2086
-            bash scripts/package_all.sh $BUILD_APPS
-          fi
+    steps:
+      - name: Log automatic runner pool failover
+        run: echo "⚠️ Primary runner (${{ needs.preflight.outputs.primary_runner }}) was not acquired (result=${{ needs.build-and-package.result }}); failing over to ${{ needs.preflight.outputs.fallback_runner }}."
 
-      - name: Skip compilation on non-app changes
-        if: steps.plan.outputs.is_release != 'true' && steps.plan.outputs.build_count == '0'
-        run: echo "✅ No app source changes detected since base commit; static checks passed."
-
-      - name: Verify generated DMGs
-        if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
-        run: |
-          for dmg in release-dist/*.dmg; do
-            echo "Verifying $dmg..."
-            hdiutil verify "$dmg"
-          done
-
-      - name: Upload build artifacts
-        if: steps.plan.outputs.is_release == 'true' || steps.plan.outputs.build_count != '0'
-        uses: actions/upload-artifact@v4
+      - name: Checkout repository (full history for incremental diff)
+        uses: actions/checkout@v4
         with:
-          name: mac-tools-arm64-installers
-          path: |
-            release-dist/*.dmg
-            release-dist/MacTools-arm64.zip
-            release-dist/SHA256SUMS.txt
-            release-dist/versions.json
-          retention-days: 30
-          if-no-files-found: ignore
+          fetch-depth: 0
 
-      - name: Publish GitHub Release
-        if: steps.plan.outputs.is_release == 'true'
-        uses: softprops/action-gh-release@v2
+      - name: Build, test, package & publish
+        uses: ./.github/actions/build-macos
         with:
-          tag_name: ${{ steps.plan.outputs.release_tag }}
-          name: mac_tools ${{ steps.plan.outputs.release_tag }}
-          body_path: release-dist/RELEASE_NOTES.md
-          files: |
-            release-dist/*.dmg
-            release-dist/MacTools-arm64.zip
-            release-dist/SHA256SUMS.txt
-            release-dist/versions.json
+          gh_token: ${{ github.token }}
+          event_before: ${{ github.event.before }}
+          pr_base_sha: ${{ github.event.pull_request.base.sha }}
+          release_tag: ${{ github.event.inputs.release_tag }}
+          force_full_build: ${{ github.event.inputs.force_full_build || 'false' }}
+          apps: ${{ github.event.inputs.apps }}
