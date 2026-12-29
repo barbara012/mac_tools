@@ -13,3 +13,4 @@ cleanlens|CleanLens.app|CleanLens-arm64.dmg|CleanLens|CleanLens|14|apps/cleanlen
 iced-americano|冰美式.app|IcedAmericano-arm64.dmg|IcedAmericano|IcedAmericano|15|apps/iced-americano/scripts/build_app.sh|go|iced-americano,icedamericano,冰美式,代理|原生 SwiftUI + Go (mihomo) 高性能 macOS 网络代理客户端
 snaptrans|SnapTrans.app|SnapTrans-arm64.dmg|SnapTrans|SnapTrans|14|apps/snaptrans/scripts/bundle_app.sh|none|snaptrans,翻译,截图翻译,划词翻译,bob|超轻量原生截图与划词复制翻译，Apple Vision 神经引擎 OCR + 任意大模型原生 SSE 流式 + 多模态识图 + CLI 插件
 chatdeck|ChatDeck.app|ChatDeck-arm64.dmg|ChatDeck|ChatDeck|14|apps/chatdeck/scripts/bundle_app.sh|none|chatdeck,multichat,multi-chat,聊天,聚合,微信,电报|原生 macOS 聊天窗口聚合工作台，整合 Telegram、QQ、微信、企业微信及任意应用，支持未读红点同步与快捷键切换
+catcursor|CatCursor.app|CatCursor-arm64.dmg|CatCursor|CatCursor|14|apps/catcursor/scripts/bundle_app.sh|none|catcursor,猫猫光标,小猫,光标,宠物|原生 CoreGraphics 菜单栏动物光标：8 种动物、120Hz 与 10 FPS 休眠降帧、毛线球拖拽、远程桌面兼容与本地音效（基于 SpaceX-Vision/CatCursor）
