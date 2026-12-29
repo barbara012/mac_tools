@@ -18,7 +18,12 @@ extension AppDelegate {
     }
 
     func menu() {
+        if menuOpen {
+            menuNeedsRebuild = true
+            return
+        }
         let m = NSMenu()
+        m.delegate = self
         func add(_ title: String, _ action: Selector, _ checked: Bool = false, key: String = "") {
             let item = m.addItem(withTitle: title, action: action, keyEquivalent: key)
             item.target = self
@@ -117,6 +122,13 @@ extension AppDelegate {
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(
+                rootView: PreferencesView(
+                    app: self,
+                    updater: Self.updater,
+                    state: settingsState
+                )
+            )
             window.center()
             settings = window
         }
@@ -127,15 +139,10 @@ extension AppDelegate {
     }
 
     func refreshSettings() {
-        guard let settings else { return }
-        settings.contentView = NSHostingView(
-            rootView: PreferencesView(
-                app: self,
-                updater: Self.updater,
-                paused: paused,
-                login: SMAppService.mainApp.status
-            )
-        )
+        settingsState.paused = paused
+        settingsState.loginStatus = SMAppService.mainApp.status
+        settingsState.remoteActive = remote.active
+        settingsState.languageTick &+= 1
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -151,8 +158,7 @@ struct PreferencesView: View {
 
     let app: AppDelegate
     @ObservedObject var updater: MacToolsUpdater
-    let paused: Bool
-    let login: SMAppService.Status
+    @ObservedObject var state: SettingsState
 
     @AppStorage("language") private var language = "zh-Hans"
     @AppStorage("coat") private var coat = "black"
@@ -163,16 +169,17 @@ struct PreferencesView: View {
     @AppStorage("sounds") private var sounds = true
     @AppStorage("lowPower") private var lowPower = false
 
+    private var paused: Bool { state.paused }
+    private var login: SMAppService.Status { state.loginStatus }
+
     init(
         app: AppDelegate,
         updater: MacToolsUpdater,
-        paused: Bool,
-        login: SMAppService.Status
+        state: SettingsState
     ) {
         self.app = app
         self.updater = updater
-        self.paused = paused
-        self.login = login
+        self.state = state
     }
 
     private let animalColumns = [
@@ -246,6 +253,14 @@ struct PreferencesView: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(CatTheme.textPrimary(scheme))
                     statusPill
+                    if state.remoteActive {
+                        Text(localized("远程兼容", "Remote"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(CatTheme.amberText(scheme))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(CatTheme.amberText(scheme).opacity(0.13)))
+                    }
                 }
                 Text(localized("原生 CoreGraphics 渲染 · 支持 120Hz 与睡眠降帧", "Native CoreGraphics · 120Hz & 10 FPS sleep throttling"))
                     .font(.system(size: 11.5))

@@ -12,11 +12,11 @@ extension AppDelegate {
         else { exit(1) }
         print("menu checks OK", english ? "en" : "zh-Hans")
 
+        refreshSettings()
         let model = PreferencesView(
             app: self,
             updater: Self.updater,
-            paused: false,
-            login: SMAppService.mainApp.status
+            state: settingsState
         )
         let host = NSHostingView(rootView: model)
         host.frame = CGRect(origin: .zero, size: host.fittingSize)

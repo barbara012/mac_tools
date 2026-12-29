@@ -1,5 +1,6 @@
 import Cocoa
 import Combine
+import QuartzCore
 import ServiceManagement
 import SwiftUI
 
@@ -116,16 +117,19 @@ func makeOverlayPanel(_ rect: NSRect, level: Int) -> NSPanel {
 }
 
 final class LaserView: NSView {
+    var offset: CGPoint = .zero
+
     override func draw(_ dirtyRect: NSRect) {
+        let target = bounds.offsetBy(dx: offset.x, dy: offset.y)
         let red = NSColor(srgbRed: 1, green: 0.045, blue: 0.08, alpha: 1)
         NSGradient(starting: red.withAlphaComponent(0.8), ending: red.withAlphaComponent(0))?
-            .draw(in: NSBezierPath(ovalIn: bounds), relativeCenterPosition: .zero)
+            .draw(in: NSBezierPath(ovalIn: target), relativeCenterPosition: .zero)
         NSColor.white.setFill()
-        NSBezierPath(ovalIn: bounds.insetBy(dx: 7, dy: 7)).fill()
+        NSBezierPath(ovalIn: target.insetBy(dx: 7, dy: 7)).fill()
         red.setFill()
-        NSBezierPath(ovalIn: bounds.insetBy(dx: 8.5, dy: 8.5)).fill()
+        NSBezierPath(ovalIn: target.insetBy(dx: 8.5, dy: 8.5)).fill()
         NSColor.white.withAlphaComponent(0.85).setFill()
-        NSBezierPath(ovalIn: bounds.insetBy(dx: 11, dy: 11)).fill()
+        NSBezierPath(ovalIn: target.insetBy(dx: 11, dy: 11)).fill()
     }
 }
 
@@ -146,7 +150,15 @@ enum PointerMode: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class SettingsState: ObservableObject {
+    @Published var paused: Bool = false
+    @Published var loginStatus: SMAppService.Status = .notRegistered
+    @Published var remoteActive: Bool = false
+    @Published var languageTick: Int = 0
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let updater = MacToolsUpdater(appID: "catcursor", appDisplayName: "CatCursor")
 
     let defaults = UserDefaults.standard
@@ -154,8 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let dot = makeOverlayPanel(NSRect(x: 0, y: 0, width: 24, height: 24), level: 0)
     let panel = makeOverlayPanel(NSRect(x: 0, y: 0, width: 300, height: 300), level: -2)
     let ball = makeOverlayPanel(NSRect(x: 0, y: 0, width: 300, height: 300), level: -1)
+    let laserView = LaserView(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
     let body = Drawing(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
     let wool = Drawing(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+    let settingsState = SettingsState()
     let motion = Motion()
     let volume = OutputVolume()
     let sounds = PetSounds()
@@ -168,11 +182,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var hidden = false
     var paused = false
     var sleeping = false
+    var systemSleeping = false
+    var menuOpen = false
+    var menuNeedsRebuild = false
     var turning = false
     var dragging = false
     var blocked = false
     var pressOrigin: NSPoint?
+    var desktopBounds: NSRect?
     var screen: NSRect?
+    var panelScreen: NSRect?
+    var ballScreen: NSRect?
     var monitors = [Any]()
     var clock: CADisplayLink?
     var sleepTimer: Timer?
@@ -212,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.bool(forKey: "lowPower") || args.contains("--low-power")
     }
     var keepPointer: Bool {
-        pointer != .laser || remote.active || remote.awaitingInput || blocked
+        pointer != .laser || remote.active || remote.awaitingInput || blocked || menuOpen || systemSleeping
     }
     var soundEnabled: Bool {
         defaults.bool(forKey: "sounds") && !testing
@@ -248,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
 
         updateLanguage()
-        dot.contentView = LaserView(frame: dot.contentView!.bounds)
+        dot.contentView = laserView
         panel.contentView = body
         ball.contentView = wool
         remote.checkUU()
@@ -261,6 +281,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 object: window
             )
         }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(self, selector: #selector(systemDidPause), name: NSWorkspace.willSleepNotification, object: nil)
+        ws.addObserver(self, selector: #selector(systemDidPause), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(systemDidResume), name: NSWorkspace.didWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(systemDidResume), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
 
         // A separate guard runs even when the display link is asleep or suppressed.
         sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -296,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         volume.changed = { [weak self] up in
             MainActor.assumeIsolated {
-                guard let self, !self.paused, !self.dragging, !self.testing else { return }
+                guard let self, !self.paused, !self.systemSleeping, !self.dragging, !self.testing else { return }
                 self.pendingAction = up ? "up" : "down"
                 self.mouseActivity()
             }
@@ -341,8 +367,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
+        desktopBounds = nil
         screen = nil
-        if !paused {
+        panelScreen = nil
+        ballScreen = nil
+        motion.reset()
+        if !paused && !systemSleeping {
             wake()
             drawFrame()
         }
@@ -351,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ note: Notification) {
         paused = true
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         sessionTimer?.invalidate()
         updaterCancellable?.cancel()
         clock?.invalidate()
@@ -359,15 +390,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         restore()
     }
 
+    // MARK: - System Sleep / Lock & Menu Bar Delegate
+
+    @objc func systemDidPause() {
+        systemSleeping = true
+        releaseCursor()
+        clock?.isPaused = true
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sounds.stop()
+    }
+
+    @objc func systemDidResume() {
+        systemSleeping = false
+        if !paused {
+            apply()
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
+        releaseCursor()
+        if dot.isVisible {
+            dot.orderOut(nil)
+        }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuOpen = false
+        if menuNeedsRebuild {
+            menuNeedsRebuild = false
+            self.menu()
+        }
+        if !paused && !systemSleeping {
+            visibilityChanged()
+        }
+    }
+
     func guardSession() {
-        guard !paused else { return }
+        guard !paused, !systemSleeping else { return }
         if now >= nextUU {
             nextUU = now + 2
             let before = remote.active
             if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.netease.uuremote").isEmpty {
                 remote.checkUU()
             }
-            if before != remote.active { menu() }
+            if before != remote.active {
+                menu()
+                refreshSettings()
+            }
         }
         visibilityChanged()
         if !testing && sleeping && NSEvent.mouseLocation != lastPosition {
@@ -379,7 +450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // During a drag the animal is the replacement. Never wait for a new frame
     // to give the pointer back when WindowServer suppresses our windows.
     @objc func visibilityChanged() {
-        guard !paused else {
+        guard !paused, !systemSleeping else {
             releaseCursor()
             return
         }
@@ -412,14 +483,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             maximum: cap,
             preferred: cap
         )
-        clock?.isPaused = paused || sleeping
+        clock?.isPaused = paused || sleeping || systemSleeping
         statsStart = 0
         frames = 0
         worst = 0
     }
 
     func sleep() {
-        guard !sleeping, !paused else { return }
+        guard !sleeping, !paused, !systemSleeping else { return }
         sleeping = true
         configureRate()
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -442,7 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.alphaValue = min(1, max(0.1, defaults.double(forKey: "opacity")))
         if !soundEnabled { sounds.stop() }
         configureRate()
-        if !paused {
+        if !paused && !systemSleeping {
             wake()
             drawFrame()
         }
@@ -467,7 +538,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clock?.isPaused = true
         sounds.stop()
         turning = false
+        desktopBounds = nil
         screen = nil
+        panelScreen = nil
+        ballScreen = nil
         dragging = false
         pressOrigin = nil
         pendingAction = nil
@@ -488,10 +562,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func event(_ e: NSEvent) {
-        guard !paused, !testing else { return }
+        guard !paused, !systemSleeping, !testing else { return }
         let before = remote.active
         remote.inspect(e)
-        if before != remote.active { menu() }
+        if before != remote.active {
+            menu()
+            refreshSettings()
+        }
         if keepPointer { releaseCursor() }
         mouseActivity()
         // Never run synchronous JS + CoreGraphics rendering inside NSEvent monitors:
@@ -510,14 +587,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .leftMouseUp:
             break
         default:
-            if !dragging && pointer != .system {
-                moveDot(NSEvent.mouseLocation)
+            if !dragging && !menuOpen && pointer != .system {
+                let loc = NSEvent.mouseLocation
+                let screens = NSScreen.screens.map(\.frame)
+                if let target = ScreenGeometry.resolveScreen(for: loc, current: screen, screens: screens) {
+                    moveDot(loc, on: target)
+                }
             }
         }
     }
 
     @objc func refresh(_ link: CADisplayLink) {
-        guard !paused, !sleeping else { return }
+        guard !paused, !sleeping, !systemSleeping else { return }
         if lowPower && now - lastFrame < 1.0 / 60 - 0.002 { return }
         if args.contains("--benchmark-drag") {
             let t = link.timestamp
@@ -549,20 +630,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         drawFrame(action, dx, dy)
     }
 
-    func moveDot(_ p: NSPoint) {
-        dot.setFrameOrigin(NSPoint(x: p.x - 12, y: p.y - 12))
+    func moveDot(_ p: NSPoint, on targetScreen: NSRect) {
+        let placement = ScreenGeometry.clampOverlay(
+            idealOrigin: NSPoint(x: p.x - 12, y: p.y - 12),
+            windowSize: dot.frame.size,
+            within: targetScreen
+        )
+        let originChanged = placement.windowOrigin != dot.frame.origin
+        let offsetChanged = placement.unflippedOffset != laserView.offset
+        if !originChanged && !offsetChanged { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if offsetChanged {
+            laserView.offset = placement.unflippedOffset
+            laserView.needsDisplay = true
+        }
+        if originChanged {
+            dot.setFrameOrigin(placement.windowOrigin)
+        }
+        if offsetChanged {
+            dot.displayIfNeeded()
+        }
+        CATransaction.commit()
     }
 
-    func show(_ commands: [Double], in view: Drawing, on window: NSPanel, screen: NSRect) {
+    func show(
+        _ commands: [Double],
+        in view: Drawing,
+        on window: NSPanel,
+        owningScreen: inout NSRect?,
+        desktop: NSRect,
+        screens: [NSRect],
+        fallbackScreen: NSRect
+    ) {
         guard commands.count > 5 else {
             if window.isVisible { window.orderOut(nil) }
             return
         }
-        let point = NSPoint(x: screen.minX + commands[1] - 150, y: screen.maxY - commands[2] - 110)
-        if point != window.frame.origin { window.setFrameOrigin(point) }
+        let globalAnchor = CGPoint(
+            x: desktop.minX + commands[1],
+            y: desktop.maxY - commands[2]
+        )
+        let resolvedScreen = ScreenGeometry.resolveScreen(
+            for: globalAnchor,
+            current: owningScreen,
+            screens: screens,
+            hysteresis: 6
+        ) ?? fallbackScreen
+
+        let switchedScreen = owningScreen != nil && owningScreen != resolvedScreen
+        owningScreen = resolvedScreen
+
+        let idealOrigin = CGPoint(x: globalAnchor.x - 150, y: globalAnchor.y - 110)
+        let placement = ScreenGeometry.clampOverlay(
+            idealOrigin: idealOrigin,
+            windowSize: window.frame.size,
+            within: resolvedScreen
+        )
+        let prevOffset = view.offset
+        let offsetChanged = placement.flippedOffset != prevOffset
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         view.commands = commands
+        view.offset = placement.flippedOffset
         view.needsDisplay = true
-        if !window.isVisible { window.orderFrontRegardless() }
+        if placement.windowOrigin != window.frame.origin {
+            window.setFrameOrigin(placement.windowOrigin)
+        }
+        if !window.isVisible {
+            window.orderFrontRegardless()
+        }
+        // Commit frame & shifted draw origin atomically on display transitions or edge clamping
+        // so WindowServer never displays a stale offset at a new window origin for 1 frame.
+        if switchedScreen || offsetChanged {
+            window.displayIfNeeded()
+        }
+        CATransaction.commit()
     }
 
     func drawFrame(
@@ -572,23 +717,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         testPoint: NSPoint? = nil,
         testLeft: Bool? = nil
     ) {
-        guard !paused else { return }
+        guard !paused, !systemSleeping else { return }
+        let screens = NSScreen.screens.map(\.frame)
+        guard !screens.isEmpty else { return }
+
         let p = testPoint ?? (testing ? NSPoint(x: 450, y: 400) : NSEvent.mouseLocation)
-        guard let frame = NSScreen.screens.first(where: { $0.frame.contains(p) })?.frame
-                ?? screen
-                ?? NSScreen.main?.frame
-        else { return }
+        guard let cursorScreen = ScreenGeometry.resolveScreen(
+            for: p,
+            current: screen,
+            screens: screens
+        ) else { return }
+
+        let currentDesktop = ScreenGeometry.desktopBounds(for: screens)
+        if let prevDesktop = desktopBounds, prevDesktop != currentDesktop {
+            motion.reset()
+            sounds.stop()
+            turning = false
+            panelScreen = nil
+            ballScreen = nil
+        }
+        desktopBounds = currentDesktop
+        screen = cursorScreen
 
         let t = now
         let dt = min(sleeping ? 0.15 : 0.05, max(0.001, t - lastFrame))
         lastFrame = t
         lastPosition = p
-        if screen != frame {
-            screen = frame
-            motion.reset()
-            sounds.stop()
-            turning = false
-        }
 
         let wasDragging = dragging
         let prevPanelVisible = panel.isVisible
@@ -604,22 +758,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pressOrigin = nil
         }
 
-        if dragging || pointer == .system {
+        if dragging || menuOpen || pointer == .system {
             if dot.isVisible { dot.orderOut(nil) }
         } else {
-            moveDot(p)
+            moveDot(p, on: cursorScreen)
             if !dot.isVisible { dot.orderFrontRegardless() }
         }
 
         let command = dragging ? "drag" : (wasDragging ? "drop" : action)
         let animal = pet
+        let jsX = p.x - currentDesktop.minX
+        let jsY = currentDesktop.maxY - p.y
+        let vLeft = cursorScreen.minX - currentDesktop.minX
+        let vRight = cursorScreen.maxX - currentDesktop.minX
+        let vTop = currentDesktop.maxY - cursorScreen.maxY
+        let vBottom = currentDesktop.maxY - cursorScreen.minY
+
         do {
             let (a, b) = try motion.next([
-                t * 1000, dt, p.x - frame.minX, frame.maxY - p.y, frame.width, frame.height,
-                animal.key, defaults.double(forKey: "scale"), command, dx, dy
+                t * 1000, dt, jsX, jsY, currentDesktop.width, currentDesktop.height,
+                animal.key, defaults.double(forKey: "scale"), command, dx, dy,
+                vLeft, vTop, vRight, vBottom
             ])
-            show(a, in: body, on: panel, screen: frame)
-            show(b, in: wool, on: ball, screen: frame)
+            show(
+                a,
+                in: body,
+                on: panel,
+                owningScreen: &panelScreen,
+                desktop: currentDesktop,
+                screens: screens,
+                fallbackScreen: cursorScreen
+            )
+            show(
+                b,
+                in: wool,
+                on: ball,
+                owningScreen: &ballScreen,
+                desktop: currentDesktop,
+                screens: screens,
+                fallbackScreen: cursorScreen
+            )
             if panel.isVisible != prevPanelVisible
                 || dot.isVisible != prevDotVisible
                 || dragging != wasDragging {

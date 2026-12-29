@@ -78,6 +78,7 @@ final class Motion {
 
 final class Drawing: NSView {
     var commands = [Double]()
+    var offset: CGPoint = .zero
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -88,20 +89,26 @@ final class Drawing: NSView {
 
     // The geometry producer and this decoder share a fixed command format.
     func render(_ g: CGContext) {
+        guard commands.count > 5 else { return }
         g.saveGState()
         defer { g.restoreGState() }
+        if offset.x != 0 || offset.y != 0 {
+            g.translateBy(x: offset.x, y: offset.y)
+        }
         g.setLineCap(.round)
         g.setLineJoin(.round)
         var path = CGMutablePath()
         var i = 5
+        func has(_ count: Int) -> Bool { i + count <= commands.count }
         func read() -> CGFloat {
             defer { i += 1 }
-            return CGFloat(commands[i])
+            let v = commands[i]
+            return v.isFinite ? CGFloat(v) : 0
         }
         func point() -> CGPoint { CGPoint(x: read(), y: read()) }
         func paint(_ stroke: Bool) {
             let rgb = Int(read())
-            let alpha = read()
+            let alpha = min(1, max(0, read()))
             let r = CGFloat(rgb >> 16 & 255) / 255
             let b = CGFloat(rgb & 255) / 255
             let green = CGFloat(rgb >> 8 & 255) / 255
@@ -112,30 +119,45 @@ final class Drawing: NSView {
             }
         }
         while i < commands.count {
-            switch read() {
+            let op = Int(read())
+            switch op {
             case 1: g.saveGState()
             case 2: g.restoreGState()
-            case 3: g.translateBy(x: read(), y: read())
-            case 4: g.scaleBy(x: read(), y: read())
-            case 5: g.rotate(by: read())
+            case 3:
+                guard has(2) else { return }
+                g.translateBy(x: read(), y: read())
+            case 4:
+                guard has(2) else { return }
+                g.scaleBy(x: read(), y: read())
+            case 5:
+                guard has(1) else { return }
+                g.rotate(by: read())
             case 6:
+                guard has(6) else { return }
                 g.concatenate(
                     CGAffineTransform(a: read(), b: read(), c: read(), d: read(), tx: read(), ty: read())
                 )
             case 7: path = CGMutablePath()
-            case 8: path.move(to: point())
-            case 9: path.addLine(to: point())
+            case 8:
+                guard has(2) else { return }
+                path.move(to: point())
+            case 9:
+                guard has(2) else { return }
+                path.addLine(to: point())
             case 10: path.closeSubpath()
             case 11:
+                guard has(4) else { return }
                 let control = point()
                 path.addQuadCurve(to: point(), control: control)
             case 12:
+                guard has(6) else { return }
                 let a = point()
                 let b = point()
                 path.addCurve(to: point(), control1: a, control2: b)
             case 13:
+                guard has(6) else { return }
                 let center = point()
-                let radius = read()
+                let radius = max(0, read())
                 let start = read()
                 let end = read()
                 let backwards = read() != 0
@@ -158,28 +180,34 @@ final class Drawing: NSView {
                     )
                 }
             case 14:
+                guard has(5) else { return }
                 let c = point()
-                let w = read()
-                let h = read()
+                let w = max(0, read())
+                let h = max(0, read())
                 let angle = read()
                 path.addEllipse(
                     in: CGRect(x: -w, y: -h, width: 2 * w, height: 2 * h),
                     transform: CGAffineTransform(translationX: c.x, y: c.y).rotated(by: angle)
                 )
             case 15:
+                guard has(1) else { return }
                 g.addPath(path)
                 g.clip(using: read() == 1 ? .evenOdd : .winding)
             case 16:
+                guard has(3) else { return }
                 let rule: CGPathFillRule = read() == 1 ? .evenOdd : .winding
                 paint(false)
                 g.addPath(path)
                 g.fillPath(using: rule)
             case 17:
-                g.setLineWidth(read())
+                guard has(3) else { return }
+                g.setLineWidth(max(0, read()))
                 paint(true)
                 g.addPath(path)
                 g.strokePath()
-            case 18: path.addRect(CGRect(x: read(), y: read(), width: read(), height: read()))
+            case 18:
+                guard has(4) else { return }
+                path.addRect(CGRect(x: read(), y: read(), width: read(), height: read()))
             default: return
             }
         }

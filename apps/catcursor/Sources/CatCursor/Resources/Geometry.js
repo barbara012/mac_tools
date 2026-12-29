@@ -70,7 +70,7 @@ function reset() {
     held = false;
     lastX = lastY = undefined;
 }
-function updatePet(now,dt,x,y,width,height,coat,size,action,dx,dy) {
+function updatePet(now,dt,x,y,width,height,coat,size,action,dx,dy,vLeft,vTop,vRight,vBottom) {
     if (CatRig.coat !== coat) reset();
     CatRig.coat = coat;
     CatClips.animal = CatRig.animal;
@@ -78,11 +78,16 @@ function updatePet(now,dt,x,y,width,height,coat,size,action,dx,dy) {
     if (!cat) cat = CatController.create({x,y,scale});
     cat.setScale(scale);
     cat.setBounds(width,height);
+    const vl = Number.isFinite(vLeft) ? vLeft : 0;
+    const vt = Number.isFinite(vTop) ? vTop : 0;
+    const vr = Number.isFinite(vRight) ? vRight : width;
+    const vb = Number.isFinite(vBottom) ? vBottom : height;
+    const vw = Math.max(1, vr - vl);
     if (x!==lastX || y!==lastY) {
         cat.pointerMove(x,y,now);
         lastX=x; lastY=y;
     }
-    if (action==='drag' && !held) beginYarn(x,y,scale,width,height);
+    if (action==='drag' && !held) beginYarn(x,y,scale,vl,vw,vt,vb);
     if (action==='drop' && held) releaseYarn(now);
     if (action==='scroll') cat.scroll(dx,dy,now);
     if (['left','right','both'].includes(action)) cat.press(action,x,y,now);
@@ -92,15 +97,18 @@ function updatePet(now,dt,x,y,width,height,coat,size,action,dx,dy) {
     petPaths.data[3] = +(p.state==='sleep' && !yarn);
     petPaths.data[4] = +(p.state==='purr360');
     CatRig.draw(petPaths,p.pose,{x:150+p.x-petPaths.data[1],y:190+p.y-petPaths.data[2],
-        scale:p.scale,view:[150-p.x,190-p.y,width+150-p.x,height+190-p.y]});
+        scale:p.scale,view:[vl+150-p.x,vt+190-p.y,vr+150-p.x,vb+190-p.y]});
     yarnPaths.start(0,0);
-    if (yarn) drawYarn(p,dt,now);
+    if (yarn) {
+        yarn.bounds(vl,vw,vt,vb,scale,false);
+        drawYarn(p,dt,now);
+    }
     return petPaths.finish();
 }
 function ballFrame() { return yarnPaths.finish(); }
-function beginYarn(x,y,scale,width,height) {
+function beginYarn(x,y,scale,vLeft,vWidth,vTop,vBottom) {
     yarn = createYarn();
-    yarn.bounds(0,width,0,height,scale,true);
+    yarn.bounds(vLeft,vWidth,vTop,vBottom,scale,true);
     const b = yarn.b;
     b.x = x;
     b.z = (y+b.r*cos)/sin;
