@@ -46,17 +46,43 @@ if [ "$INPUT_FORCE_FULL_BUILD" = "true" ]; then
     FORCE_ALL_FLAG=(--force-all)
 fi
 
+TMP_PLAN="$(mktemp "${TMPDIR:-/tmp}/mac_tools_plan.XXXXXX")"
+TMP_RELEASES="$(mktemp "${TMPDIR:-/tmp}/mac_tools_releases.XXXXXX")"
+trap 'rm -f "$TMP_PLAN" "$TMP_RELEASES"' EXIT
+
 PREV_RELEASE_TAG=""
 BASE_REF=""
 
 if [ "$IS_RELEASE" = "true" ] && [ "$INPUT_FORCE_FULL_BUILD" != "true" ]; then
     echo "==> Looking up latest complete GitHub Release prior to '${EFFECTIVE_RELEASE_TAG}'..."
+    FETCHED_RELEASES="false"
     if command -v gh >/dev/null 2>&1; then
-        PREV_RELEASE_TAG="$(gh api "repos/${REPO}/releases?per_page=20" 2>/dev/null | python3 - "$EFFECTIVE_RELEASE_TAG" << 'PYEOF'
+        if gh api "repos/${REPO}/releases?per_page=20" > "$TMP_RELEASES" 2>/dev/null && [ -s "$TMP_RELEASES" ]; then
+            FETCHED_RELEASES="true"
+        fi
+    fi
+    if [ "$FETCHED_RELEASES" != "true" ]; then
+        if [ -n "${GH_TOKEN:-}" ]; then
+            if curl -fsSL --connect-timeout 15 --max-time 30 --retry 2 --retry-delay 2 \
+                -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" \
+                "https://api.github.com/repos/${REPO}/releases?per_page=20" -o "$TMP_RELEASES" 2>/dev/null && [ -s "$TMP_RELEASES" ]; then
+                FETCHED_RELEASES="true"
+            fi
+        else
+            if curl -fsSL --connect-timeout 15 --max-time 30 --retry 2 --retry-delay 2 \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${REPO}/releases?per_page=20" -o "$TMP_RELEASES" 2>/dev/null && [ -s "$TMP_RELEASES" ]; then
+                FETCHED_RELEASES="true"
+            fi
+        fi
+    fi
+    if [ "$FETCHED_RELEASES" = "true" ]; then
+        PREV_RELEASE_TAG="$(python3 - "$EFFECTIVE_RELEASE_TAG" "$TMP_RELEASES" << 'PYEOF'
 import json, sys
-current_tag = sys.argv[1]
+current_tag, releases_path = sys.argv[1], sys.argv[2]
 try:
-    releases = json.load(sys.stdin)
+    with open(releases_path, "r", encoding="utf-8") as f:
+        releases = json.load(f)
 except Exception:
     sys.exit(0)
 if not isinstance(releases, list):
@@ -99,9 +125,6 @@ elif [ "$IS_RELEASE" = "false" ]; then
     fi
 fi
 
-TMP_PLAN="$(mktemp "${TMPDIR:-/tmp}/mac_tools_plan.XXXXXX")"
-trap 'rm -f "$TMP_PLAN"' EXIT
-
 PLAN_CMD=(bash "$ROOT/scripts/detect_changed_apps.sh" --head HEAD --github-output "$TMP_PLAN")
 if [ -n "$BASE_REF" ]; then
     PLAN_CMD+=(--base "$BASE_REF")
@@ -128,8 +151,21 @@ if [ "$IS_RELEASE" = "true" ] && [ "$INPUT_FORCE_FULL_BUILD" != "true" ] && [ -n
     rm -rf "$REUSE_DIR"
     mkdir -p "$REUSE_DIR"
 
+    download_release_asset() {
+        local asset_name="$1"
+        local out_path="$REUSE_DIR/$asset_name"
+        if command -v gh >/dev/null 2>&1 \
+            && gh release download "$PREV_RELEASE_TAG" --repo "$REPO" --pattern "$asset_name" --dir "$REUSE_DIR" --clobber >/dev/null 2>&1 \
+            && [ -f "$out_path" ]; then
+            return 0
+        fi
+        curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 \
+            "https://github.com/${REPO}/releases/download/${PREV_RELEASE_TAG}/${asset_name}" \
+            -o "$out_path" && [ -f "$out_path" ]
+    }
+
     echo "==> Downloading versions.json from previous release ${PREV_RELEASE_TAG}..."
-    if gh release download "$PREV_RELEASE_TAG" --repo "$REPO" --pattern "versions.json" --dir "$REUSE_DIR" --clobber; then
+    if download_release_asset "versions.json"; then
         FINAL_BUILD_APPS="$BUILD_APPS"
         FINAL_REUSE_APPS=""
 
@@ -173,8 +209,7 @@ PYEOF
             expected_sha="${meta_line#*$'\t'}"
             echo "==> Fetching reusable DMG ${dmg_name} from ${PREV_RELEASE_TAG}..."
 
-            if gh release download "$PREV_RELEASE_TAG" --repo "$REPO" --pattern "$dmg_name" --dir "$REUSE_DIR" --clobber \
-                && [ -f "$REUSE_DIR/$dmg_name" ]; then
+            if download_release_asset "$dmg_name"; then
                 actual_sha="$(shasum -a 256 "$REUSE_DIR/$dmg_name" | awk '{print $1}')"
                 if [ "$actual_sha" = "$expected_sha" ] && hdiutil verify "$REUSE_DIR/$dmg_name" >/dev/null 2>&1; then
                     echo "✅ Verified reusable ${dmg_name} (${actual_sha:0:12}...)"

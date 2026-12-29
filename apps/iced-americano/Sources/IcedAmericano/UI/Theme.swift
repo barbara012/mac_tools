@@ -77,6 +77,7 @@ extension View {
         tint: Color? = nil,
         interactive: Bool = false
     ) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if let tint {
                 if interactive {
@@ -94,6 +95,9 @@ extension View {
         } else {
             self.background(.ultraThinMaterial, in: shape)
         }
+        #else
+        self.background(.ultraThinMaterial, in: shape)
+        #endif
     }
 
     /// Clean matte charcoal panel with whisper-soft 0.5pt hairline (zero noisy shadows or colored washes).
