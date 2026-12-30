@@ -442,8 +442,22 @@ final class AppState: ObservableObject {
         activeCleanTask = Task { [weak self] in
             guard let self else { return }
 
-            // Gracefully close running app first so it won't recreate plists/caches immediately
-            if app.isRunning {
+            // For macOS Input Methods: disable Carbon TIS input sources & embedded plugins first so HIToolbox won't respawn them.
+            if !resetOnly && app.isInputMethod {
+                self.cleanProgress = CleanProgress(
+                    currentItemName: "正在停用输入法与内置插件：\(app.name)...",
+                    completed: 0,
+                    total: targets.count,
+                    reclaimedSoFar: 0
+                )
+                AppUninstaller.disableInputSourcesIfNeeded(bundleID: app.bundleID)
+                await Task.detached(priority: .userInitiated) {
+                    AppUninstaller.disableEmbeddedPlugIns(at: app.appPath)
+                }.value
+            }
+
+            // Gracefully close running app & embedded helpers/extensions first so they won't recreate plists/caches
+            if app.isRunning || app.isInputMethod {
                 self.cleanProgress = CleanProgress(
                     currentItemName: "正在安全退出 \(app.name)...",
                     completed: 0,
@@ -459,6 +473,14 @@ final class AppState: ObservableObject {
                 }
             }
             self.activeCleanTask = nil
+
+            let removedBundle = !resetOnly && !FileManager.default.fileExists(atPath: app.appPath)
+            if removedBundle && app.isInputMethod {
+                // Sweep any IME instance that macOS might have briefly respawned right before bundle removal
+                await Task.detached(priority: .userInitiated) {
+                    AppUninstaller.killProcessesInsideRemovedApp(appPath: app.appPath)
+                }.value
+            }
 
             let actionTitle = resetOnly ? "重置应用：\(app.name)" : "彻底卸载：\(app.name)"
             let record = CleanupRecord(
@@ -476,7 +498,6 @@ final class AppState: ObservableObject {
             self.cleanProgress = nil
             self.refreshDiskStatus()
 
-            let removedBundle = !resetOnly && !FileManager.default.fileExists(atPath: app.appPath)
             if removedBundle {
                 self.installedApps.removeAll { $0.id == app.id }
                 if let next = self.installedApps.first {
@@ -490,7 +511,8 @@ final class AppState: ObservableObject {
             }
 
             if outcome.failedItems.isEmpty {
-                let suffix = mode == .moveToTrash ? "已安全移至废纸篓，后台自启项已停用" : "空间已立刻彻底释放，后台自启项已停用"
+                let baseSuffix = mode == .moveToTrash ? "已安全移至废纸篓，后台自启项已停用" : "空间已立刻彻底释放，后台自启项已停用"
+                let suffix = (removedBundle && app.isInputMethod) ? "已停用系统输入源并彻底移除（如菜单栏残留图标，注销重登即可消失）" : baseSuffix
                 SoundCue.playCleanSuccess()
                 self.celebrationResult = (ByteFmt.string(outcome.reclaimedBytes), "\(actionTitle)完成（共 \(outcome.succeededCount) 项）· \(suffix)")
             } else {

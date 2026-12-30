@@ -606,4 +606,69 @@ final class CleanLensEngineTests: XCTestCase {
         XCTAssertNotNil(cache["\(mockRoot)/Library"])
         XCTAssertNotNil(cache["\(mockRoot)/Downloads"])
     }
+
+    // MARK: - 13. macOS Input Method Uninstall Guardrails & WeType Matching Safety
+
+    func testInputMethodUninstallGuardrailsAndWeTypeMatcherNeverTouchesWeChat() async throws {
+        let cleaner = SafeCleaner()
+
+        // Parent /Library/Input Methods folder itself MUST remain protected
+        do {
+            try await cleaner.validateSafeToRemove(
+                URL(fileURLWithPath: "/Library/Input Methods"),
+                allowThirdPartyAppUninstall: true
+            )
+            XCTFail("Expected /Library/Input Methods root to be protected")
+        } catch {}
+
+        // Apple system input method MUST remain protected
+        do {
+            try await cleaner.validateSafeToRemove(
+                URL(fileURLWithPath: "/Library/Input Methods/com.apple.SCIM.app"),
+                allowThirdPartyAppUninstall: true
+            )
+            XCTFail("Expected Apple Input Method to be protected")
+        } catch {}
+
+        // Third-party input method bundle IS allowed ONLY with allowThirdPartyAppUninstall: true
+        let weTypeURL = URL(fileURLWithPath: "/Library/Input Methods/WeType.app")
+        try await cleaner.validateSafeToRemove(weTypeURL, allowThirdPartyAppUninstall: true)
+        XCTAssertTrue(SafeCleaner.isEligibleForAdminElevation(weTypeURL))
+        let script = try await cleaner.buildElevatedRemovalScript(urls: [weTypeURL], mode: .moveToTrash)
+        XCTAssertTrue(script.contains("'/Library/Input Methods/WeType.app'"))
+
+        // WeType MatchRules must match all WeType artifacts while NEVER touching WeChat main app!
+        let weTypeApp = InstalledAppItem(
+            id: weTypeURL.path,
+            name: "微信输入法",
+            bundleID: "com.tencent.inputmethod.wetype",
+            version: "3.0.5",
+            appPath: weTypeURL.path,
+            appSizeBytes: 50_000_000,
+            teamID: "5A4RE8SF68",
+            lastUsedDate: nil,
+            isRunning: true,
+            artifacts: [],
+            isScanningArtifacts: false
+        )
+        XCTAssertTrue(weTypeApp.isInputMethod)
+
+        let rules = AppUninstaller.MatchRules(
+            app: weTypeApp,
+            otherInstalledBundleIDs: ["com.tencent.xinwechat"],
+            hasSameTeamSibling: true
+        )
+
+        // Expected WeType matches
+        XCTAssertTrue(rules.matches(entryName: "WeType", allowPrefix: false))
+        XCTAssertTrue(rules.matches(entryName: "com.tencent.inputmethod.wetype", allowPrefix: true))
+        XCTAssertTrue(rules.matches(entryName: "com.tencent.inputmethod.wetype.FinderSync", allowPrefix: true))
+        XCTAssertTrue(rules.matches(entryName: "com.tencent.wetype.InstallerApp", allowPrefix: true))
+        XCTAssertTrue(rules.matches(entryName: "com.tencent.WeTypeSettings.plist", allowPrefix: true))
+
+        // Critical: MUST NOT touch WeChat main app or WeChat group container!
+        XCTAssertFalse(rules.matches(entryName: "com.tencent.xinWeChat", allowPrefix: true))
+        XCTAssertFalse(rules.matches(entryName: "WeChat", allowPrefix: false))
+        XCTAssertFalse(rules.matchesGroupContainer("5A4RE8SF68.com.tencent.xinWeChat"))
+    }
 }

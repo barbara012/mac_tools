@@ -11,7 +11,6 @@ struct SidebarView: View {
     let onOpenAppPicker: () -> Void
     let onOpenSettings: () -> Void
 
-    @State private var hoveringWindowControls = false
     @State private var draggedAppID: UUID?
 
     var body: some View {
@@ -22,22 +21,21 @@ struct SidebarView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Top Drag Handle + Stealth Window Controls
-                // Quiet monochrome micro-dots at rest so they never clash with the chat app's traffic lights;
-                // smoothly bloom into semantic macOS controls on hover.
+                // Clean monochrome rail header aligned with adjacent app titlebars:
+                // zero fake colored traffic lights, zero speaker-notch bar, razor-sharp on 1x & 2x displays.
                 topControlHeader
-                    .padding(.top, 10)
+                    .padding(.top, 12)
                     .padding(.bottom, 10)
 
                 // Managed Apps Rail — uses plain VStack when apps fit so empty rail space remains natively draggable
                 ViewThatFits(in: .vertical) {
                     appsListContent
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                         .padding(.bottom, 10)
 
                     ScrollView(.vertical, showsIndicators: false) {
                         appsListContent
-                            .padding(.top, 4)
+                            .padding(.top, 2)
                             .padding(.bottom, 10)
                     }
                 }
@@ -58,48 +56,34 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - Top Header (Drag Handle + Stealth Controls)
+    // MARK: - Top Monochrome Rail Controls
 
     private var topControlHeader: some View {
-        VStack(spacing: 8) {
-            // Subtle centered grip pill hinting that the rail is draggable
-            Capsule(style: .continuous)
-                .fill(ChatDeckTheme.textTertiary(colorScheme).opacity(hoveringWindowControls ? 0.65 : 0.42))
-                .frame(width: 18, height: 2.5)
-
-            HStack(spacing: hoveringWindowControls ? 6 : 7.5) {
-                StealthWindowControlButton(
-                    kind: .close,
-                    isHovered: hoveringWindowControls,
-                    helpText: "隐藏聊天工作台"
-                ) {
-                    orchestrator.hideWorkspace()
-                }
-
-                StealthWindowControlButton(
-                    kind: .minimize,
-                    isHovered: hoveringWindowControls,
-                    helpText: "最小化"
-                ) {
-                    orchestrator.minimizeWorkspace()
-                }
-
-                StealthWindowControlButton(
-                    kind: .zoom(isMaximized: orchestrator.isMaximized),
-                    isHovered: hoveringWindowControls,
-                    helpText: orchestrator.isMaximized ? "还原窗口大小" : "铺满屏幕"
-                ) {
-                    orchestrator.toggleMaximize()
-                }
+        HStack(spacing: 4) {
+            RailHeaderIconButton(
+                systemName: orchestrator.isMaximized
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right",
+                helpText: orchestrator.isMaximized ? "还原窗口大小" : "铺满屏幕",
+                isDestructiveHover: false
+            ) {
+                orchestrator.toggleMaximize()
             }
-            .frame(height: 14)
+
+            RailHeaderIconButton(
+                systemName: "xmark",
+                helpText: "隐藏聊天工作台",
+                isDestructiveHover: true
+            ) {
+                orchestrator.hideWorkspace()
+            }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .onHover { inside in
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
-                hoveringWindowControls = inside
+        .frame(height: 22)
+        .contextMenu {
+            Button("隐藏聊天工作台") { orchestrator.hideWorkspace() }
+            Button("最小化工作台") { orchestrator.minimizeWorkspace() }
+            Button(orchestrator.isMaximized ? "还原窗口大小" : "铺满屏幕") {
+                orchestrator.toggleMaximize()
             }
         }
     }
@@ -107,7 +91,7 @@ struct SidebarView: View {
     // MARK: - App Dock Rail
 
     private var appsListContent: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 6) {
             ForEach(Array(store.apps.enumerated()), id: \.element.id) { index, app in
                 SidebarAppTile(
                     app: app,
@@ -203,112 +187,53 @@ struct SidebarView: View {
     }
 }
 
-// MARK: - Stealth Window Control Cluster
+// MARK: - Monochrome Rail Header Icon Button
 
-private enum WindowControlKind {
-    case close
-    case minimize
-    case zoom(isMaximized: Bool)
-
-    var activeFill: Color {
-        switch self {
-        case .close: return Color(red: 0.965, green: 0.365, blue: 0.337)       // refined coral
-        case .minimize: return Color(red: 0.976, green: 0.722, blue: 0.196)    // refined amber
-        case .zoom: return Color(red: 0.165, green: 0.753, blue: 0.298)        // refined emerald
-        }
-    }
-
-    var activeStroke: Color {
-        switch self {
-        case .close: return Color(red: 0.82, green: 0.24, blue: 0.21)
-        case .minimize: return Color(red: 0.82, green: 0.56, blue: 0.08)
-        case .zoom: return Color(red: 0.09, green: 0.58, blue: 0.19)
-        }
-    }
-
-    var glyphColor: Color {
-        switch self {
-        case .close: return Color(red: 0.34, green: 0.03, blue: 0.02).opacity(0.78)
-        case .minimize: return Color(red: 0.42, green: 0.23, blue: 0.0).opacity(0.78)
-        case .zoom: return Color(red: 0.01, green: 0.28, blue: 0.05).opacity(0.78)
-        }
-    }
-}
-
-private struct StealthWindowControlButton: View {
+private struct RailHeaderIconButton: View {
     @Environment(\.colorScheme) private var colorScheme
-    let kind: WindowControlKind
-    let isHovered: Bool
+
+    let systemName: String
     let helpText: String
+    let isDestructiveHover: Bool
     let action: () -> Void
+
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            EmptyView()
+            Image(systemName: systemName)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(iconColor)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hoverBackground)
+                )
         }
-        .buttonStyle(StealthWindowControlStyle(kind: kind, isHovered: isHovered, colorScheme: colorScheme))
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = inside
+            }
+        }
         .help(helpText)
     }
-}
 
-private struct StealthWindowControlStyle: ButtonStyle {
-    let kind: WindowControlKind
-    let isHovered: Bool
-    let colorScheme: ColorScheme
-
-    func makeBody(configuration: Configuration) -> some View {
-        let diameter: CGFloat = isHovered ? 11.0 : 6.5
-        ZStack {
-            Circle()
-                .fill(isHovered ? kind.activeFill : ChatDeckTheme.textTertiary(colorScheme).opacity(0.55))
-                .frame(width: diameter, height: diameter)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            isHovered ? kind.activeStroke.opacity(0.45) : .clear,
-                            lineWidth: 0.5
-                        )
-                )
-                .brightness(configuration.isPressed ? -0.14 : 0)
-
-            if isHovered {
-                WindowControlGlyph(kind: kind)
-                    .stroke(kind.glyphColor, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                    .frame(width: 5.2, height: 5.2)
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
-            }
+    private var iconColor: Color {
+        if isHovered {
+            return isDestructiveHover
+                ? ChatDeckTheme.redText(colorScheme)
+                : ChatDeckTheme.textPrimary(colorScheme)
         }
-        .frame(width: 12, height: 12)
-        .contentShape(Circle())
+        return ChatDeckTheme.textTertiary(colorScheme)
     }
-}
 
-private struct WindowControlGlyph: Shape {
-    let kind: WindowControlKind
-
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        switch kind {
-        case .close:
-            p.move(to: CGPoint(x: rect.minX + 0.4, y: rect.minY + 0.4))
-            p.addLine(to: CGPoint(x: rect.maxX - 0.4, y: rect.maxY - 0.4))
-            p.move(to: CGPoint(x: rect.maxX - 0.4, y: rect.minY + 0.4))
-            p.addLine(to: CGPoint(x: rect.minX + 0.4, y: rect.maxY - 0.4))
-        case .minimize:
-            p.move(to: CGPoint(x: rect.minX, y: rect.midY))
-            p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        case .zoom(let isMaximized):
-            if isMaximized {
-                p.move(to: CGPoint(x: rect.minX + 0.5, y: rect.midY))
-                p.addLine(to: CGPoint(x: rect.maxX - 0.5, y: rect.midY))
-            } else {
-                p.move(to: CGPoint(x: rect.minX, y: rect.midY))
-                p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-                p.move(to: CGPoint(x: rect.midX, y: rect.minY))
-                p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-            }
+    private var hoverBackground: Color {
+        guard isHovered else { return .clear }
+        if isDestructiveHover {
+            return ChatDeckTheme.redText(colorScheme).opacity(colorScheme == .dark ? 0.18 : 0.11)
         }
-        return p
+        return ChatDeckTheme.hoverFill(colorScheme)
     }
 }
 
@@ -343,16 +268,16 @@ private struct SidebarAppTile: View {
             Capsule(style: .continuous)
                 .fill(accentGreen)
                 .frame(width: 3, height: 22)
-                .offset(x: 2.5, y: -3)
+                .offset(x: 2.5)
                 .scaleEffect(y: isSelected ? 1.0 : 0.25)
                 .opacity(isSelected ? 1.0 : 0.0)
                 .animation(.spring(response: 0.24, dampingFraction: 0.76), value: isSelected)
 
-            VStack(spacing: 3) {
-                HStack {
-                    Spacer(minLength: 0)
-                    Button(action: onSelect) {
-                        ZStack(alignment: .topTrailing) {
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: onSelect) {
+                    ZStack(alignment: .topTrailing) {
+                        ZStack(alignment: .bottom) {
                             ZStack(alignment: .bottomTrailing) {
                                 // Sculpted elevated tile when selected; borderless airy hover fill otherwise
                                 RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -402,6 +327,7 @@ private struct SidebarAppTile: View {
                                     .scaleEffect(isHovered && !isSelected ? 1.07 : 1.0)
                                     .animation(.spring(response: 0.20, dampingFraction: 0.72), value: isHovered)
                                     .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isSelected)
+                                    .offset(y: isSelected ? 0 : -1.5)
                                     .frame(width: 46, height: 46)
 
                                 if app.isDetached {
@@ -412,43 +338,45 @@ private struct SidebarAppTile: View {
                                 }
                             }
 
-                            // Unread badge with exact surface-matched cutout ring
-                            if let badge, !badge.isEmpty {
-                                Text(badge)
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, badge.count > 1 ? 5 : 4)
-                                    .frame(minWidth: 16, minHeight: 16)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(ChatDeckTheme.redText(colorScheme))
-                                    )
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? ChatDeckTheme.activeTile(colorScheme) : ChatDeckTheme.canvas(colorScheme),
-                                                lineWidth: 1.5
-                                            )
-                                    )
-                                    .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
-                                    .offset(x: 4, y: -3)
-                            }
+                            // Tightly anchored Dock-style running dot inside the tile's bottom edge
+                            // (clear Gestalt grouping with its own icon, never floating between neighbors)
+                            Circle()
+                                .fill(isRunning && !isSelected ? ChatDeckTheme.textSecondary(colorScheme).opacity(0.58) : .clear)
+                                .frame(width: 3.5, height: 3.5)
+                                .padding(.bottom, 1.5)
+                                .animation(.easeOut(duration: 0.16), value: isRunning)
+                                .animation(.easeOut(duration: 0.16), value: isSelected)
+                        }
+
+                        // Unread badge with exact surface-matched cutout ring
+                        if let badge, !badge.isEmpty {
+                            Text(badge)
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .padding(.horizontal, badge.count > 1 ? 5 : 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(ChatDeckTheme.redText(colorScheme))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? ChatDeckTheme.activeTile(colorScheme) : ChatDeckTheme.canvas(colorScheme),
+                                            lineWidth: 1.5
+                                        )
+                                )
+                                .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                                .offset(x: 4, y: -3)
                         }
                     }
-                    .buttonStyle(.plain)
-                    Spacer(minLength: 0)
                 }
-
-                // Native macOS Dock-style centered running dot (hidden when active to keep visual focus clean)
-                Circle()
-                    .fill(isRunning && !isSelected ? ChatDeckTheme.textSecondary(colorScheme).opacity(0.55) : .clear)
-                    .frame(width: 3.5, height: 3.5)
-                    .animation(.easeOut(duration: 0.16), value: isRunning)
-                    .animation(.easeOut(duration: 0.16), value: isSelected)
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
             }
         }
-        .frame(height: 54)
+        .frame(height: 48)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.13)) {
                 isHovered = hovering

@@ -47,6 +47,7 @@ actor SafeCleaner {
             "/Library",
             "/Library/Application Support",
             "/Library/Caches",
+            "/Library/Input Methods",
             "/Library/Preferences",
             "/Library/LaunchAgents",
             "/Library/LaunchDaemons",
@@ -74,6 +75,7 @@ actor SafeCleaner {
                 "\(h)/Library/Application Support/CleanLens",
                 "\(h)/Library/Application Support/MobileSync",
                 "\(h)/Library/Caches",
+                "\(h)/Library/Input Methods",
                 "\(h)/Library/Preferences",
                 "\(h)/Library/Containers",
                 "\(h)/Library/Group Containers",
@@ -186,9 +188,11 @@ actor SafeCleaner {
         }
 
         if allowThirdPartyAppUninstall {
-            // Allow uninstalling specific third-party .app bundles in /Applications and associated /Library items
+            // Allow uninstalling specific third-party .app bundles in /Applications, /Library/Input Methods,
+            // and associated /Library items.
             let allowedSystemPrefixes = [
                 "/Applications/",
+                "/Library/Input Methods/",
                 "/Library/Application Support/",
                 "/Library/Caches/",
                 "/Library/Preferences/",
@@ -460,6 +464,7 @@ actor SafeCleaner {
         let std = url.standardizedFileURL.path
         let prefixes = [
             "/Applications/",
+            "/Library/Input Methods/",
             "/Library/Application Support/",
             "/Library/Caches/",
             "/Library/Preferences/",

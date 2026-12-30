@@ -82,8 +82,8 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         panel.collectionBehavior = [.managed, .ignoresCycle]
         panel.tabbingMode = .disallowed
 
-        // Hide default macOS titlebar buttons; SidebarView renders stealth hover-reveal controls to avoid
-        // clashing with the adjacent chat app's native traffic lights.
+        // Hide default macOS titlebar buttons; SidebarView renders quiet monochrome rail controls
+        // aligned with the adjacent chat app's titlebar without clashing with its traffic lights.
         panel.standardWindowButton(.closeButton)?.isHidden = true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true

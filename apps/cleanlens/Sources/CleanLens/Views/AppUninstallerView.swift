@@ -19,7 +19,11 @@ struct AppUninstallerView: View {
         let base = state.installedApps.filter { app in
             guard !searchText.isEmpty else { return true }
             let q = searchText.lowercased()
-            return app.name.lowercased().contains(q) || app.bundleID.lowercased().contains(q)
+            let fileBase = app.url.deletingPathExtension().lastPathComponent.lowercased()
+            return app.name.lowercased().contains(q)
+                || app.bundleID.lowercased().contains(q)
+                || fileBase.contains(q)
+                || (app.isInputMethod && ("输入法".contains(q) || "ime".contains(q)))
         }
         switch sortMode {
         case .bySize:
@@ -67,7 +71,9 @@ struct AppUninstallerView: View {
                 } else {
                     lines.append("将卸载应用本体并同步清理全盘 \(targets.count) 处关联文件（支持数据、偏好设置、沙盒与 Group 容器、后台 LaunchAgent 自启项），共约 \(ByteFmt.string(bytes))。")
                 }
-                if app.isRunning {
+                if app.isInputMethod && !confirmResetOnly {
+                    lines.append("检测到这是 macOS 第三方输入法，卸载前会自动从系统输入源停用、关闭内置扩展并退出后台进程（系统目录需要一次触控 ID 或密码授权）。")
+                } else if app.isRunning {
                     lines.append("检测到该应用正在运行，操作前会自动安全退出该进程。")
                 }
                 lines.append("清理方式：\(state.deletionMode.rawValue)")
@@ -189,6 +195,15 @@ struct AppUninstallerView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                        if app.isInputMethod {
+                            Text("输入法")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(ProDark.reviewAmber)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(ProDark.reviewAmber.opacity(0.16)))
+                                .fixedSize()
+                        }
                         if app.isRunning {
                             Circle()
                                 .fill(ProDark.safeGreen)
@@ -241,6 +256,15 @@ struct AppUninstallerView: View {
                                     .foregroundStyle(ProDark.textPrimary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.82)
+                                if app.isInputMethod {
+                                    Text("输入法")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(Capsule().fill(ProDark.reviewAmber.opacity(0.16)))
+                                        .foregroundStyle(ProDark.reviewAmber)
+                                        .fixedSize()
+                                }
                                 if app.isRunning {
                                     Label("运行中", systemImage: "circle.fill")
                                         .font(.caption2.weight(.semibold))

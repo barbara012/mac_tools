@@ -360,6 +360,11 @@ struct InstalledAppItem: Identifiable, Hashable {
 
     var url: URL { URL(fileURLWithPath: appPath) }
 
+    var isInputMethod: Bool {
+        appPath.hasPrefix("/Library/Input Methods/")
+            || appPath.contains("/Library/Input Methods/")
+    }
+
     var associatedBytes: Int64 {
         artifacts.filter { $0.kind != .appBundle }.reduce(0) { $0 + $1.sizeBytes }
     }

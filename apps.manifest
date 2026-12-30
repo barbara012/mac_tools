@@ -14,3 +14,4 @@ iced-americano|冰美式.app|IcedAmericano-arm64.dmg|IcedAmericano|IcedAmericano
 snaptrans|SnapTrans.app|SnapTrans-arm64.dmg|SnapTrans|SnapTrans|14|apps/snaptrans/scripts/bundle_app.sh|none|snaptrans,翻译,截图翻译,划词翻译,bob|超轻量原生截图与划词复制翻译，Apple Vision 神经引擎 OCR + 任意大模型原生 SSE 流式 + 多模态识图 + CLI 插件
 chatdeck|ChatDeck.app|ChatDeck-arm64.dmg|ChatDeck|ChatDeck|14|apps/chatdeck/scripts/bundle_app.sh|none|chatdeck,multichat,multi-chat,聊天,聚合,微信,电报|原生 macOS 聊天窗口聚合工作台，整合 Telegram、QQ、微信、企业微信及任意应用，支持未读红点同步与快捷键切换
 catcursor|CatCursor.app|CatCursor-arm64.dmg|CatCursor|CatCursor|14|apps/catcursor/scripts/bundle_app.sh|none|catcursor,猫猫光标,小猫,光标,宠物|原生 CoreGraphics 菜单栏动物光标：8 种动物、120Hz 与 10 FPS 休眠降帧、毛线球拖拽、远程桌面兼容与本地音效（基于 SpaceX-Vision/CatCursor）
+rimestudio|RimeStudio.app|RimeStudio-arm64.dmg|RimeStudio|RimeStudio|14|apps/rimestudio/scripts/bundle_app.sh|none|rimestudio,rime,squirrel,鼠须管,输入法,配置|原生 macOS 鼠须管（Squirrel / Rime）图形化配置工作台：候选栏所见即所得实时预览、RGB/BGR 配色可视化编辑、雾凇拼音一键安装、应用专属规则与自动备份回滚

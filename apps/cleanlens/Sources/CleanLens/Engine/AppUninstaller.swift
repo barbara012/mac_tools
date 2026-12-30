@@ -1,4 +1,6 @@
 import AppKit
+import Carbon
+import Darwin
 import Foundation
 import Security
 
@@ -27,7 +29,9 @@ struct AppUninstaller: Sendable {
         let home = fm.homeDirectoryForCurrentUser
         let appDirs = [
             URL(fileURLWithPath: "/Applications"),
-            home.appendingPathComponent("Applications")
+            home.appendingPathComponent("Applications"),
+            URL(fileURLWithPath: "/Library/Input Methods"),
+            home.appendingPathComponent("Library/Input Methods")
         ]
 
         var candidateURLs: [URL] = []
@@ -110,7 +114,10 @@ struct AppUninstaller: Sendable {
             return nil
         }
 
-        let displayName = (plist?["CFBundleDisplayName"] as? String)
+        let bundle = Bundle(url: appURL)
+        let displayName = (bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+            ?? (bundle?.localizedInfoDictionary?["CFBundleName"] as? String)
+            ?? (plist?["CFBundleDisplayName"] as? String)
             ?? (plist?["CFBundleName"] as? String)
             ?? appURL.deletingPathExtension().lastPathComponent
         let version = (plist?["CFBundleShortVersionString"] as? String)
@@ -125,6 +132,7 @@ struct AppUninstaller: Sendable {
         let stdPath = appURL.standardizedFileURL.path
         let isRunning = (!lowerID.isEmpty && runningBundleIDs.contains(lowerID))
             || runningBundlePaths.contains(stdPath)
+            || !runningPIDsInsideApp(appPath: stdPath).isEmpty
 
         let bundleArtifact = AppArtifact(
             id: "bundle:\(stdPath)",
@@ -206,6 +214,7 @@ struct AppUninstaller: Sendable {
             // User Library locations
             (home.appendingPathComponent("Library/Application Support"), .appSupport, false),
             (home.appendingPathComponent("Library/Caches"), .caches, true),
+            (home.appendingPathComponent("Library/Caches/SentryCrash"), .caches, false),
             (home.appendingPathComponent("Library/HTTPStorages"), .caches, true),
             (home.appendingPathComponent("Library/WebKit"), .caches, true),
             (home.appendingPathComponent("Library/Cookies"), .caches, true),
@@ -393,6 +402,14 @@ struct AppUninstaller: Sendable {
                 if allowPrefix && (stem.hasPrefix(fileBaseNameLower + ".") || stem.hasPrefix(fileBaseNameLower + "_") || stem.hasPrefix(fileBaseNameLower + "-")) {
                     return true
                 }
+                if allowPrefix && fileBaseNameLower.count >= 5 {
+                    if Self.hasDelimitedToken(stem, token: fileBaseNameLower) {
+                        return true
+                    }
+                    if stem.hasSuffix("." + fileBaseNameLower + "settings") {
+                        return true
+                    }
+                }
             }
 
             // 3. Compact alphanumeric match (e.g. "Visual Studio Code" <-> "VisualStudioCode")
@@ -483,38 +500,165 @@ struct AppUninstaller: Sendable {
         }
     }
 
-    // MARK: - Gracefully Quit Running App Before Uninstall
+    // MARK: - Input Method TIS Deactivation, Embedded PlugIn Disable & Process Teardown
+
+    /// Disables all Carbon TIS input sources belonging to `bundleID` (and switches away first if currently active)
+    /// so macOS TextInputMenuAgent will not respawn the Input Method while uninstalling.
+    @MainActor
+    static func disableInputSourcesIfNeeded(bundleID: String) {
+        let target = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return }
+
+        guard let allSources = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] else {
+            return
+        }
+
+        func sourceID(_ src: TISInputSource) -> String {
+            guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return "" }
+            return (Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String).lowercased()
+        }
+
+        func isEnabled(_ src: TISInputSource) -> Bool {
+            guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceIsEnabled) else { return false }
+            return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue())
+        }
+
+        func matchesTarget(_ id: String) -> Bool {
+            id == target || id.hasPrefix(target + ".")
+        }
+
+        // 1. If the currently active input source is the one being uninstalled, switch to a safe keyboard first.
+        if let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+           matchesTarget(sourceID(current)) {
+            let preferredFallbacks = ["com.apple.keylayout.abc", "com.apple.keylayout.us"]
+            var switched = false
+            for fallbackID in preferredFallbacks {
+                if let fallback = allSources.first(where: { sourceID($0) == fallbackID && isEnabled($0) }) {
+                    _ = TISSelectInputSource(fallback)
+                    switched = true
+                    break
+                }
+            }
+            if !switched,
+               let anyOther = allSources.first(where: { !matchesTarget(sourceID($0)) && isEnabled($0) }) {
+                _ = TISSelectInputSource(anyOther)
+            }
+        }
+
+        // 2. Disable every matching input source & subtype so macOS stops respawning it.
+        for src in allSources where matchesTarget(sourceID(src)) {
+            _ = TISDisableInputSource(src)
+        }
+    }
+
+    /// Tells macOS `pluginkit` to ignore embedded `.appex` extensions (e.g. FinderSync) before removing the bundle.
+    static func disableEmbeddedPlugIns(at appPath: String) {
+        let fm = FileManager.default
+        let pluginsDir = URL(fileURLWithPath: appPath).appendingPathComponent("Contents/PlugIns", isDirectory: true)
+        guard let entries = try? fm.contentsOfDirectory(at: pluginsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return
+        }
+        for entry in entries where entry.pathExtension.lowercased() == "appex" {
+            let plistURL = entry.appendingPathComponent("Contents/Info.plist")
+            guard let extID = (NSDictionary(contentsOf: plistURL)?["CFBundleIdentifier"] as? String),
+                  !extID.isEmpty,
+                  !extID.lowercased().hasPrefix("com.apple.") else { continue }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+            proc.arguments = ["-e", "ignore", "-i", extID]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            proc.waitUntilExit()
+        }
+    }
+
+    /// Returns PIDs of all running processes whose executable path resides inside `appPath/Contents/...`
+    /// (catches Input Methods, LSBackgroundOnly helpers, and embedded `.appex` plugins invisible to NSWorkspace).
+    static func runningPIDsInsideApp(appPath: String) -> [pid_t] {
+        let stdPath = URL(fileURLWithPath: appPath).standardizedFileURL.path
+        let prefix = stdPath.hasSuffix("/") ? stdPath : stdPath + "/"
+        let myPID = getpid()
+
+        let byteCount = proc_listallpids(nil, 0)
+        guard byteCount > 0 else { return [] }
+        let count = Int(byteCount) / MemoryLayout<pid_t>.size + 64
+        var pids = [pid_t](repeating: 0, count: count)
+        let actualBytes = proc_listallpids(&pids, Int32(count * MemoryLayout<pid_t>.size))
+        guard actualBytes > 0 else { return [] }
+        let actualCount = Int(actualBytes) / MemoryLayout<pid_t>.size
+
+        var matched: [pid_t] = []
+        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        for i in 0..<min(actualCount, pids.count) {
+            let pid = pids[i]
+            guard pid > 0, pid != myPID else { continue }
+            let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+            if len > 0 {
+                let execPath = String(cString: pathBuf)
+                if execPath.hasPrefix(prefix) {
+                    matched.append(pid)
+                }
+            }
+        }
+        return matched
+    }
+
+    /// Terminates any lingering processes launched from an already-removed app bundle path.
+    static func killProcessesInsideRemovedApp(appPath: String) {
+        let pids = runningPIDsInsideApp(appPath: appPath)
+        for pid in pids {
+            kill(pid, SIGTERM)
+        }
+        if !pids.isEmpty {
+            usleep(250_000)
+            for pid in runningPIDsInsideApp(appPath: appPath) {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+
+    // MARK: - Gracefully Quit Running App (Including Input Methods & Embedded Extensions) Before Uninstall
 
     @MainActor
     static func terminateRunningApp(bundleID: String, appPath: String) async -> Bool {
         let lowerID = bundleID.lowercased()
         let stdPath = URL(fileURLWithPath: appPath).standardizedFileURL.path
+        let nestedPrefix = stdPath.hasSuffix("/") ? stdPath : stdPath + "/"
 
         let running = NSWorkspace.shared.runningApplications.filter { proc in
             let matchID = !lowerID.isEmpty && proc.bundleIdentifier?.lowercased() == lowerID
-            let matchPath = proc.bundleURL?.standardizedFileURL.path == stdPath
+            let procPath = proc.bundleURL?.standardizedFileURL.path ?? ""
+            let matchPath = (procPath == stdPath) || procPath.hasPrefix(nestedPrefix)
             return matchID || matchPath
         }
-
-        if running.isEmpty { return true }
 
         for proc in running {
             proc.terminate()
         }
+        let extraPIDs = runningPIDsInsideApp(appPath: stdPath)
+        for pid in extraPIDs {
+            kill(pid, SIGTERM)
+        }
+
+        if running.isEmpty && extraPIDs.isEmpty { return true }
 
         // Wait up to 2.5 seconds for graceful exit
         for _ in 0..<25 {
-            if running.allSatisfy({ $0.isTerminated }) {
+            if running.allSatisfy({ $0.isTerminated }) && runningPIDsInsideApp(appPath: stdPath).isEmpty {
                 return true
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        // Force terminate any remaining instances
+        // Force terminate any remaining instances (including stubborn IME / FinderSync extensions)
         for proc in running where !proc.isTerminated {
             proc.forceTerminate()
         }
+        for pid in runningPIDsInsideApp(appPath: stdPath) {
+            kill(pid, SIGKILL)
+        }
         try? await Task.sleep(nanoseconds: 300_000_000)
-        return running.allSatisfy { $0.isTerminated }
+        return running.allSatisfy { $0.isTerminated } && runningPIDsInsideApp(appPath: stdPath).isEmpty
     }
 }

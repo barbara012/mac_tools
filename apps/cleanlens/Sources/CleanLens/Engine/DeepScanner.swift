@@ -510,7 +510,9 @@ struct DeepScanner: Sendable {
             URL(fileURLWithPath: "/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
             URL(fileURLWithPath: "/System/Applications/Utilities"),
-            homeURL.appendingPathComponent("Applications")
+            URL(fileURLWithPath: "/Library/Input Methods"),
+            homeURL.appendingPathComponent("Applications"),
+            homeURL.appendingPathComponent("Library/Input Methods")
         ]
 
         func registerAppBundle(_ appURL: URL) {

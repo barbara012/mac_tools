@@ -10,6 +10,7 @@
 | `snaptrans` | **SnapTrans** | [`apps/snaptrans`](apps/snaptrans) | macOS 14.0+ | 超轻量原生截图与划词复制翻译：Apple Vision 神经引擎 OCR、任意 OpenAI/Claude/Gemini/Ollama 流式、多模态识图直译与 CLI 插件 |
 | `chatdeck` | **ChatDeck** | [`apps/chatdeck`](apps/chatdeck) | macOS 14.0+ | 原生 macOS 聊天窗口聚合工作台：将 Telegram、QQ、微信、企业微信及任意应用整合进统一窗口，支持未读红点聚合与快捷键切换 |
 | `catcursor` | **CatCursor (猫猫光标)** | [`apps/catcursor`](apps/catcursor) | macOS 14.0+ | 原生 CoreGraphics 菜单栏动物光标：8 种动物、120Hz 与 10 FPS 休眠降帧、激光红点/毛线球拖拽、16 款远程桌面兼容与本地音效（基于 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) MIT，素材致谢 [@bitan_builds](https://x.com/bitan_builds)） |
+| `rimestudio` | **RimeStudio (鼠须管配置台)** | [`apps/rimestudio`](apps/rimestudio) | macOS 14.0+ | 原生 macOS 鼠须管（Squirrel / Rime）图形化配置台：一键安装/更新鼠须管本体与雾凇拼音、候选栏所见即所得预览、RGB↔BGR 配色编辑器、应用专属规则、自动备份与 YAML 透视 |
 
 > 完整、实时工具列表以 [`apps.manifest`](apps.manifest) 为准，也可以随时运行 `install.sh --list` 查看。
 
