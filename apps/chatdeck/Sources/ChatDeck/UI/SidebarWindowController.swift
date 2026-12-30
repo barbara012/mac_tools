@@ -23,7 +23,10 @@ final class SidebarPanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
-            onPointerDown?()
+            let hit = contentView?.superview?.hitTest(event.locationInWindow)
+            if hit?.mouseDownCanMoveWindow ?? true {
+                onPointerDown?()
+            }
         } else if event.type == .leftMouseUp {
             onPointerUp?()
         }
@@ -35,6 +38,8 @@ final class SidebarPanel: NSPanel {
 final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     private let panel: SidebarPanel
     private var lastFrameSize: CGSize = .zero
+    private var glassSurfaceView: NSView?
+    private nonisolated(unsafe) var glassObservers: [NSObjectProtocol] = []
 
     var isInLiveResize: Bool {
         panel.inLiveResize
@@ -49,9 +54,14 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     ) {
         let initialFrame = orchestrator.sidebarFrame
 
+        // Borderless non-activating floating panel (matching Apple's macOS Dock architecture):
+        // 1. Eliminates `.titled`'s 32pt `NSTitlebarContainerView` WindowServer drag strip so
+        //    top header buttons (`⤢` / `×`) receive first-click & hover 100% reliably.
+        // 2. Eliminates `.titled` chrome/titlebar backing so `NSGlassEffectView` floats as a
+        //    pure curved Liquid Glass capsule without double rims or milky backdrops.
         let panel = SidebarPanel(
             contentRect: initialFrame,
-            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView, .resizable, .miniaturizable],
+            styleMask: [.nonactivatingPanel, .borderless, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
@@ -68,25 +78,17 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
             WindowOrchestrator.shared.handleOwnWindowPointerUp(isStage: false)
         }
         panel.title = "ChatDeck"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         panel.level = .normal
-        panel.backgroundColor = ChatDeckTheme.canvasNSColor
-        panel.isOpaque = true
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
         panel.hasShadow = true
         panel.collectionBehavior = [.managed, .ignoresCycle]
         panel.tabbingMode = .disallowed
-
-        // Hide default macOS titlebar buttons; SidebarView renders quiet monochrome rail controls
-        // aligned with the adjacent chat app's titlebar without clashing with its traffic lights.
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
 
         let rootView = SidebarView(
             orchestrator: orchestrator,
@@ -100,13 +102,98 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         hostingView.frame = NSRect(origin: .zero, size: initialFrame.size)
         hostingView.autoresizingMask = [.width, .height]
 
-        panel.contentView = hostingView
+        // Native Apple Dock-style Liquid Glass on macOS 26+ (NSGlassEffectView),
+        // dynamically tracking macOS System Settings' `NSGlassTintAmount` transparency slider
+        // (`.clear` when user sets high transparency, `.regular` when Tinted / Reduce Transparency).
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: NSRect(origin: .zero, size: initialFrame.size))
+            glassView.cornerRadius = 22
+            glassView.autoresizingMask = [.width, .height]
+            glassView.contentView = hostingView
+            self.glassSurfaceView = glassView
+            panel.contentView = glassView
+            applySystemGlassStyle()
+            installSystemGlassObservers()
+        } else {
+            panel.contentView = Self.makeLegacyDockGlassContainer(hostingView: hostingView, size: initialFrame.size)
+        }
+        #else
+        panel.contentView = Self.makeLegacyDockGlassContainer(hostingView: hostingView, size: initialFrame.size)
+        #endif
+
         updateSizeConstraints()
+    }
+
+    deinit {
+        for token in glassObservers {
+            DistributedNotificationCenter.default().removeObserver(token)
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    #if compiler(>=6.2)
+    @available(macOS 26.0, *)
+    private func applySystemGlassStyle() {
+        guard let glassView = glassSurfaceView as? NSGlassEffectView else { return }
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+        let tintAmount = (CFPreferencesCopyAppValue("NSGlassTintAmount" as CFString, kCFPreferencesAnyApplication) as? NSNumber)?.doubleValue ?? 0.5
+
+        // Follow macOS System Settings Liquid Glass transparency preference:
+        // high transparency (Clear / low NSGlassTintAmount) -> crystal-clear Dock `.clear` glass;
+        // Tinted / Reduce Transparency -> standard `.regular` glass.
+        if !reduceTransparency && tintAmount < 0.45 {
+            glassView.style = .clear
+        } else {
+            glassView.style = .regular
+        }
+        panel.invalidateShadow()
+    }
+
+    @available(macOS 26.0, *)
+    private func installSystemGlassObservers() {
+        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applySystemGlassStyle()
+            }
+        }
+        let dnc = DistributedNotificationCenter.default()
+        glassObservers.append(
+            dnc.addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main, using: refresh)
+        )
+        glassObservers.append(
+            dnc.addObserver(forName: Notification.Name("AppleColorPreferencesChangedNotification"), object: nil, queue: .main, using: refresh)
+        )
+        glassObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil,
+                queue: .main,
+                using: refresh
+            )
+        )
+    }
+    #endif
+
+    private static func makeLegacyDockGlassContainer(hostingView: NSView, size: CGSize) -> NSVisualEffectView {
+        let effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 22
+        effect.layer?.cornerCurve = .continuous
+        effect.layer?.masksToBounds = true
+        effect.autoresizingMask = [.width, .height]
+        hostingView.frame = effect.bounds
+        effect.addSubview(hostingView)
+        return effect
     }
 
     func updateSizeConstraints() {

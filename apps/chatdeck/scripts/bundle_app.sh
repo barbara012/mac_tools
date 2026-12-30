@@ -36,6 +36,17 @@ chmod +x "$APP_DIR/Contents/MacOS/ChatDeck"
 echo "==> Stripping local symbols..."
 strip -u -r "$APP_DIR/Contents/MacOS/ChatDeck" 2>/dev/null || strip "$APP_DIR/Contents/MacOS/ChatDeck"
 
+# SwiftPM stamps LC_BUILD_VERSION sdk = minos (14.0), which forces macOS 26/27 into legacy
+# Sonoma compatibility mode and disables native Liquid Glass & system transparency settings.
+# Stamp the actual host Xcode SDK version while keeping minos = 14.0 for full backward compatibility.
+SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || true)"
+if [ -n "$SDK_VER" ] && command -v vtool >/dev/null 2>&1; then
+    echo "==> Stamping LC_BUILD_VERSION (minos 14.0, sdk $SDK_VER) for native Liquid Glass..."
+    vtool -set-build-version macos 14.0 "$SDK_VER" -replace \
+        -output "$APP_DIR/Contents/MacOS/ChatDeck" \
+        "$APP_DIR/Contents/MacOS/ChatDeck"
+fi
+
 cp "$PROJECT_DIR/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
 
 echo "==> Generating macOS .icns app icon..."

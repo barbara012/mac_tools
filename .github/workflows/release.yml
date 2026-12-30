@@ -25,9 +25,9 @@ on:
         required: false
         default: ''
       macos_runner:
-        description: 'Primary macOS arm64 runner label (default: macos-15; auto-falls back to macos-26 if unacquired)'
+        description: 'Primary macOS arm64 runner label (default: macos-26 for native Liquid Glass SDK; auto-falls back to macos-15 if unacquired)'
         required: false
-        default: 'macos-15'
+        default: 'macos-26'
 
 permissions:
   contents: write
@@ -88,11 +88,11 @@ jobs:
             fi
           fi
 
-          PRIMARY_RUNNER="${INPUT_MACOS_RUNNER:-macos-15}"
-          if [ "$PRIMARY_RUNNER" = "macos-15" ]; then
-            FALLBACK_RUNNER="macos-26"
-          else
+          PRIMARY_RUNNER="${INPUT_MACOS_RUNNER:-macos-26}"
+          if [ "$PRIMARY_RUNNER" = "macos-26" ]; then
             FALLBACK_RUNNER="macos-15"
+          else
+            FALLBACK_RUNNER="macos-26"
           fi
 
           echo "==> macOS build required: ${RUN_MACOS} (${REASON})"
