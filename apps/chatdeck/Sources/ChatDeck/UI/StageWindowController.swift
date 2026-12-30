@@ -70,24 +70,19 @@ final class StageWindowController: NSWindowController, NSWindowDelegate {
         win.tabbingMode = .disallowed
         win.minSize = NSSize(width: AppSettings.minimumContentWidth, height: AppSettings.minimumHeight)
 
+        win.backgroundColor = ChatDeckTheme.canvasNSColor
+        win.isOpaque = true
         win.standardWindowButton(.closeButton)?.isHidden = true
         win.standardWindowButton(.miniaturizeButton)?.isHidden = true
         win.standardWindowButton(.zoomButton)?.isHidden = true
 
-        let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: initialFrame.size))
-        visualEffect.material = .popover
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.state = .active
-        visualEffect.autoresizingMask = [.width, .height]
-
         let rootView = StageView(orchestrator: orchestrator, onOpenAppPicker: onOpenAppPicker)
         let hostingView = FirstMouseHostingView(rootView: rootView)
         hostingView.safeAreaRegions = []
-        hostingView.frame = visualEffect.bounds
+        hostingView.frame = NSRect(origin: .zero, size: initialFrame.size)
         hostingView.autoresizingMask = [.width, .height]
-        visualEffect.addSubview(hostingView)
 
-        win.contentView = visualEffect
+        win.contentView = hostingView
     }
 
     @available(*, unavailable)

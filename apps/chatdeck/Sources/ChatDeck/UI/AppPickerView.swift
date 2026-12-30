@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 final class AppPickerWindowController: NSWindowController, NSWindowDelegate {
     init(store: SettingsStore, orchestrator: WindowOrchestrator) {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 560),
-            styleMask: [.titled, .closable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 580),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -15,8 +15,13 @@ final class AppPickerWindowController: NSWindowController, NSWindowDelegate {
 
         win.delegate = self
         win.title = "添加应用到 ChatDeck"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
-        win.minSize = NSSize(width: 440, height: 420)
+        win.isRestorable = false
+        win.backgroundColor = ChatDeckTheme.canvasNSColor
+        win.minSize = NSSize(width: 460, height: 440)
         win.center()
 
         let root = AppPickerView(
@@ -56,6 +61,7 @@ private enum AppFilterTab: String, CaseIterable, Identifiable {
 }
 
 struct AppPickerView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var store: SettingsStore
     @ObservedObject var orchestrator: WindowOrchestrator
     let onClose: () -> Void
@@ -82,151 +88,237 @@ struct AppPickerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Header + Search
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(.secondary)
-                    TextField("搜索已安装的 macOS 应用（如 飞书、钉钉、Slack、Discord…）", text: $searchText)
-                        .textFieldStyle(.plain)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                )
+        ZStack {
+            ChatDeckTheme.canvas(colorScheme)
+                .ignoresSafeArea()
 
-                Picker("筛选", selection: $filterTab) {
-                    ForEach(AppFilterTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            .padding(14)
+            VStack(spacing: 12) {
+                // Header + Search + Custom Pill Filter
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("添加应用到工作台")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(ChatDeckTheme.textPrimary(colorScheme))
 
-            Divider()
-
-            // List
-            if isLoading {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("正在扫描已安装应用…")
-                        .font(.callout)
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if filteredApps.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "app.badge.checkmark")
-                        .font(.system(size: 34))
-                        .foregroundColor(.secondary)
-                    Text("未找到匹配的应用")
-                        .font(.headline)
-                    Text("你可以尝试更换关键词，或点击左下角从访达手动选择 .app 文件。")
-                        .font(.callout)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 300)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(filteredApps) { candidate in
-                    let isAdded = store.apps.contains(where: { $0.bundleIdentifier == candidate.bundleIdentifier })
-                    HStack(spacing: 12) {
-                        Image(nsImage: AppIconCache.shared.icon(forPath: candidate.appURL.path, bundleID: candidate.bundleIdentifier))
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 34, height: 34)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(candidate.displayName)
-                                    .font(.body.weight(.medium))
-                                if candidate.isRunning {
-                                    Text("运行中")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundColor(.green)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.green.opacity(0.14)))
-                                }
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(ChatDeckTheme.textSecondary(colorScheme))
+                        TextField("搜索已安装的 macOS 应用（如 飞书、钉钉、Slack、Discord…）", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(ChatDeckTheme.textTertiary(colorScheme))
                             }
-                            Text(candidate.bundleIdentifier)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer()
-
-                        if isAdded {
-                            Button("移除") {
-                                if let existing = store.apps.first(where: { $0.bundleIdentifier == candidate.bundleIdentifier }) {
-                                    store.removeApp(existing)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        } else {
-                            Button("添加") {
-                                let added = store.addApp(
-                                    bundleIdentifier: candidate.bundleIdentifier,
-                                    displayName: candidate.displayName,
-                                    appPath: candidate.appURL.path
-                                )
-                                if store.apps.count == 1 {
-                                    orchestrator.selectApp(added)
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
                         }
                     }
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ChatDeckTheme.card(colorScheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(ChatDeckTheme.hairline(colorScheme), lineWidth: 0.5)
+                    )
+
+                    HStack(spacing: 4) {
+                        ForEach(AppFilterTab.allCases) { tab in
+                            let selected = filterTab == tab
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    filterTab = tab
+                                }
+                            } label: {
+                                Text(tab.rawValue)
+                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                    .foregroundColor(selected ? ChatDeckTheme.textPrimary(colorScheme) : ChatDeckTheme.textSecondary(colorScheme))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(selected ? ChatDeckTheme.card(colorScheme) : .clear)
+                                            .shadow(
+                                                color: selected && colorScheme == .light ? Color.black.opacity(0.05) : .clear,
+                                                radius: 2,
+                                                y: 1
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ChatDeckTheme.recessed(colorScheme))
+                    )
                 }
-                .listStyle(.inset)
+                .padding(.horizontal, 18)
+                .padding(.top, 36)
+
+                // Discovered Apps Card
+                Group {
+                    if isLoading {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在扫描已安装应用…")
+                                .font(.system(size: 13))
+                                .foregroundColor(ChatDeckTheme.textSecondary(colorScheme))
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if filteredApps.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "app.badge.checkmark")
+                                .font(.system(size: 32))
+                                .foregroundColor(ChatDeckTheme.textTertiary(colorScheme))
+                            Text("未找到匹配的应用")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(ChatDeckTheme.textPrimary(colorScheme))
+                            Text("可更换关键词，或点击左下角从访达手动选择 .app。")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(ChatDeckTheme.textSecondary(colorScheme))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 280)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(filteredApps.enumerated()), id: \.element.id) { idx, candidate in
+                                    if idx > 0 {
+                                        Rectangle()
+                                            .fill(ChatDeckTheme.separator(colorScheme))
+                                            .frame(height: 0.5)
+                                            .padding(.leading, 58)
+                                    }
+                                    candidateRow(candidate)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .chatDeckCard()
+                .padding(.horizontal, 18)
+
+                // Footer Bar
+                HStack(spacing: 10) {
+                    Button {
+                        chooseAppFromFinder()
+                    } label: {
+                        Text("从访达选择 .app…")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(ChatDeckTheme.textPrimary(colorScheme))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(ChatDeckTheme.recessed(colorScheme)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Text("已添加 \(store.apps.count) 个")
+                        .font(.system(size: 12))
+                        .foregroundColor(ChatDeckTheme.textSecondary(colorScheme))
+
+                    Button {
+                        onClose()
+                    } label: {
+                        Text("完成")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(ChatDeckTheme.ctaGreenFill))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.defaultAction)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 16)
             }
-
-            Divider()
-
-            // Footer
-            HStack {
-                Button("从访达选择 .app…") {
-                    chooseAppFromFinder()
-                }
-                .buttonStyle(.bordered)
-
-                Spacer()
-
-                Text("已添加 \(store.apps.count) 个应用")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.trailing, 8)
-
-                Button("完成") {
-                    onClose()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-            }
-            .padding(12)
         }
         .onAppear {
             loadApps()
         }
+    }
+
+    private func candidateRow(_ candidate: DiscoveredApp) -> some View {
+        let isAdded = store.apps.contains(where: { $0.bundleIdentifier == candidate.bundleIdentifier })
+        return HStack(spacing: 12) {
+            Image(nsImage: AppIconCache.shared.icon(forPath: candidate.appURL.path, bundleID: candidate.bundleIdentifier))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 32, height: 32)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(candidate.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(ChatDeckTheme.textPrimary(colorScheme))
+                    if candidate.isRunning {
+                        Text("运行中")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(ChatDeckTheme.greenText(colorScheme))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule().fill(ChatDeckTheme.greenText(colorScheme).opacity(colorScheme == .dark ? 0.16 : 0.11))
+                            )
+                    }
+                }
+                Text(candidate.bundleIdentifier)
+                    .font(.system(size: 11))
+                    .foregroundColor(ChatDeckTheme.textTertiary(colorScheme))
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            if isAdded {
+                Button {
+                    if let existing = store.apps.first(where: { $0.bundleIdentifier == candidate.bundleIdentifier }) {
+                        store.removeApp(existing)
+                    }
+                } label: {
+                    Text("移除")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(ChatDeckTheme.textSecondary(colorScheme))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(ChatDeckTheme.recessed(colorScheme)))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    let added = store.addApp(
+                        bundleIdentifier: candidate.bundleIdentifier,
+                        displayName: candidate.displayName,
+                        appPath: candidate.appURL.path
+                    )
+                    if store.apps.count == 1 {
+                        orchestrator.selectApp(added)
+                    }
+                } label: {
+                    Text("添加")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(ChatDeckTheme.ctaGreenFill))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
     private func loadApps() {

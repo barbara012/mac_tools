@@ -76,22 +76,17 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         panel.level = .normal
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
+        panel.backgroundColor = ChatDeckTheme.canvasNSColor
+        panel.isOpaque = true
         panel.hasShadow = true
         panel.collectionBehavior = [.managed, .ignoresCycle]
         panel.tabbingMode = .disallowed
 
-        // Hide default macOS titlebar buttons; SidebarView renders compact centered traffic lights for narrow width.
+        // Hide default macOS titlebar buttons; SidebarView renders stealth hover-reveal controls to avoid
+        // clashing with the adjacent chat app's native traffic lights.
         panel.standardWindowButton(.closeButton)?.isHidden = true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
-
-        let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: initialFrame.size))
-        visualEffect.material = .popover
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.state = .active
-        visualEffect.autoresizingMask = [.width, .height]
 
         let rootView = SidebarView(
             orchestrator: orchestrator,
@@ -102,11 +97,10 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
         )
         let hostingView = FirstMouseHostingView(rootView: rootView)
         hostingView.safeAreaRegions = []
-        hostingView.frame = visualEffect.bounds
+        hostingView.frame = NSRect(origin: .zero, size: initialFrame.size)
         hostingView.autoresizingMask = [.width, .height]
-        visualEffect.addSubview(hostingView)
 
-        panel.contentView = visualEffect
+        panel.contentView = hostingView
         updateSizeConstraints()
     }
 
