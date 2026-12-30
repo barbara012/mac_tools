@@ -99,9 +99,12 @@ struct SidebarView: View {
                     index: index,
                     isSelected: orchestrator.selectedAppID == app.id,
                     isRunning: orchestrator.runningBundleIDs.contains(app.bundleIdentifier),
+                    isInstalled: orchestrator.installedBundleIDs.contains(app.bundleIdentifier),
+                    isSystemProtected: orchestrator.axProtectedBundleIDs.contains(app.bundleIdentifier),
                     badge: badgeMonitor.badge(for: app),
                     shortcutHint: shortcutHint(for: index),
                     onSelect: {
+                        draggedAppID = nil
                         orchestrator.selectApp(app)
                     },
                     onRealign: {
@@ -424,6 +427,8 @@ private struct SidebarAppTile: View {
     let index: Int
     let isSelected: Bool
     let isRunning: Bool
+    let isInstalled: Bool
+    let isSystemProtected: Bool
     let badge: String?
     let shortcutHint: String?
 
@@ -485,7 +490,7 @@ private struct SidebarAppTile: View {
                                         y: isSelected ? 2 : 1.5
                                     )
                                     .opacity(isRunning || isSelected ? 1.0 : 0.56)
-                                    .saturation(app.isInstalled ? (isRunning || isSelected ? 1.0 : 0.85) : 0.15)
+                                    .saturation(isInstalled ? (isRunning || isSelected ? 1.0 : 0.85) : 0.15)
                                     .scaleEffect(isHovered && !isSelected ? 1.09 : 1.0)
                                     .animation(.spring(response: 0.20, dampingFraction: 0.70), value: isHovered)
                                     .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isSelected)
@@ -604,6 +609,8 @@ private struct SidebarAppTile: View {
         }
         if app.isDetached {
             parts.append("· 已独立")
+        } else if isSystemProtected {
+            parts.append("· 系统保护（拖动/缩放本窗口即可同步带动侧边栏与全部应用）")
         }
         return parts.joined(separator: " ")
     }

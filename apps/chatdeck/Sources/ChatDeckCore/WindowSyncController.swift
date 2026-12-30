@@ -159,6 +159,11 @@ public final class WindowSyncController {
     /// True ONLY when a genuine `.leftMouseDown` was delivered directly to ChatDeck's own sidebar/stage window.
     public private(set) var isPointerDownInOwnWindow: Bool = false
 
+    /// True when an idle external move is still waiting for its debounce window to emit `.schedulePersistWorkspace`.
+    public var hasPendingIdlePersist: Bool {
+        needsPersistAfterIdleMove
+    }
+
     private struct SettleExternalDragProbe {
         let startMouse: CGPoint
         let startAppFrame: CGRect
@@ -207,6 +212,41 @@ public final class WindowSyncController {
 
     public static func originDistance(_ a: CGRect, _ b: CGRect) -> CGFloat {
         abs(a.origin.x - b.origin.x) + abs(a.origin.y - b.origin.y)
+    }
+
+    /// Ensures the floating sidebar stays visibly reachable on screen when a chat window is snapped flush
+    /// against the leftmost edge of the display (e.g. `minX == 0` -> proposed sidebar `minX == -72`).
+    /// Preserves negative coordinates in multi-monitor setups whenever a neighboring display already covers
+    /// at least half of the sidebar's width.
+    public static func visibleSidebarFrame(for proposed: CGRect, screens: [CGRect]) -> CGRect {
+        guard !screens.isEmpty, proposed.width > 0, proposed.height > 0 else { return proposed }
+
+        var coveredWidth: CGFloat = 0
+        for screen in screens {
+            let inter = proposed.intersection(screen)
+            if !inter.isNull && !inter.isEmpty {
+                coveredWidth += inter.width
+            }
+        }
+        if coveredWidth >= proposed.width * 0.5 {
+            return proposed
+        }
+
+        // Find the screen overlapping the adjacent content window (just to the right of the sidebar),
+        // or fall back to the horizontally closest screen.
+        let rightEdgeProbe = CGPoint(x: proposed.maxX + 4, y: proposed.midY)
+        let hostScreen = screens.first(where: { $0.contains(rightEdgeProbe) })
+            ?? screens.min(by: { lhs, rhs in
+                let dL = abs(proposed.midX - min(max(proposed.midX, lhs.minX), lhs.maxX))
+                    + abs(proposed.midY - min(max(proposed.midY, lhs.minY), lhs.maxY))
+                let dR = abs(proposed.midX - min(max(proposed.midX, rhs.minX), rhs.maxX))
+                    + abs(proposed.midY - min(max(proposed.midY, rhs.minY), rhs.maxY))
+                return dL < dR
+            })
+
+        guard let host = hostScreen else { return proposed }
+        let clampedX = min(max(proposed.origin.x, host.minX), max(host.minX, host.maxX - proposed.width))
+        return CGRect(x: clampedX, y: proposed.origin.y, width: proposed.width, height: proposed.height)
     }
 
     /// Distinguishes a genuine OS/app clamp (min-size or screen-edge near target on the SAME display) from
@@ -267,6 +307,31 @@ public final class WindowSyncController {
 
     public func noteObservedAppBaseline(_ appFrame: CGRect?) {
         lastObservedAppFrame = appFrame
+    }
+
+    /// Reverse-locks the workspace (sidebar height, sidebar position, and shared content footprint)
+    /// to an OS-protected window that cannot be pushed via Accessibility (e.g. Apple Messages on macOS 26/27).
+    /// Returns `true` when `workspaceFrame` moved by more than `config.movementEpsilon`.
+    @discardableResult
+    public func adoptReadOnlyAppFrame(_ appFrame: CGRect) -> Bool {
+        guard appFrame.width >= config.minimumObservedAppWidth,
+              appFrame.height >= config.minimumObservedAppHeight else {
+            return false
+        }
+        let proposed = CGRect(
+            x: round(appFrame.origin.x - sidebarWidth),
+            y: round(appFrame.origin.y),
+            width: round(sidebarWidth + max(config.minimumContentWidth, appFrame.size.width)),
+            height: round(max(config.minimumHeight, appFrame.size.height))
+        )
+        let changed = Self.frameDelta(proposed, workspaceFrame) > config.movementEpsilon
+        workspaceFrame = proposed
+        lastObservedAppFrame = appFrame
+        mode = .idle
+        settleDragProbe = nil
+        isPointerDownInOwnWindow = false
+        needsPersistAfterIdleMove = false
+        return changed
     }
 
     public func resetToIdle(observedAppFrame: CGRect? = nil) {

@@ -3,7 +3,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
+final class AppPickerRefreshModel: ObservableObject {
+    @Published var revision: Int = 0
+}
+
+@MainActor
 final class AppPickerWindowController: NSWindowController, NSWindowDelegate {
+    private let refreshModel = AppPickerRefreshModel()
+
     init(store: SettingsStore, orchestrator: WindowOrchestrator) {
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 580),
@@ -27,6 +34,7 @@ final class AppPickerWindowController: NSWindowController, NSWindowDelegate {
         let root = AppPickerView(
             store: store,
             orchestrator: orchestrator,
+            refreshModel: refreshModel,
             onClose: { [weak self] in
                 self?.close()
             }
@@ -40,15 +48,11 @@ final class AppPickerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func present() {
-        WindowOrchestrator.shared.isAuxiliaryWindowOpen = true
+        refreshModel.revision &+= 1
         window?.center()
-        NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        WindowOrchestrator.shared.isAuxiliaryWindowOpen = false
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
@@ -64,6 +68,7 @@ struct AppPickerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var store: SettingsStore
     @ObservedObject var orchestrator: WindowOrchestrator
+    @ObservedObject fileprivate var refreshModel: AppPickerRefreshModel
     let onClose: () -> Void
 
     @State private var discoveredApps: [DiscoveredApp] = []
@@ -246,6 +251,9 @@ struct AppPickerView: View {
             }
         }
         .onAppear {
+            loadApps()
+        }
+        .onChange(of: refreshModel.revision) { _, _ in
             loadApps()
         }
     }

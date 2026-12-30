@@ -1,4 +1,5 @@
 import AppKit
+import ChatDeckCore
 import SwiftUI
 
 /// Non-activating sleek sidebar panel that attaches cleanly to the left edge of the active chat app.
@@ -39,7 +40,8 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     private let panel: SidebarPanel
     private var lastFrameSize: CGSize = .zero
     private var glassSurfaceView: NSView?
-    private nonisolated(unsafe) var glassObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var distributedGlassObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var workspaceGlassObservers: [NSObjectProtocol] = []
 
     var isInLiveResize: Bool {
         panel.inLiveResize
@@ -126,8 +128,10 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
     }
 
     deinit {
-        for token in glassObservers {
+        for token in distributedGlassObservers {
             DistributedNotificationCenter.default().removeObserver(token)
+        }
+        for token in workspaceGlassObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
         }
     }
@@ -164,13 +168,13 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         let dnc = DistributedNotificationCenter.default()
-        glassObservers.append(
+        distributedGlassObservers.append(
             dnc.addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main, using: refresh)
         )
-        glassObservers.append(
+        distributedGlassObservers.append(
             dnc.addObserver(forName: Notification.Name("AppleColorPreferencesChangedNotification"), object: nil, queue: .main, using: refresh)
         )
-        glassObservers.append(
+        workspaceGlassObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
                 object: nil,
@@ -256,20 +260,23 @@ final class SidebarWindowController: NSWindowController, NSWindowDelegate {
             lastFrameSize = panel.frame.size
         }
 
+        let screenFrames = NSScreen.screens.map(\.frame)
+        let effectiveTarget = WindowSyncController.visibleSidebarFrame(for: targetFrame, screens: screenFrames)
+
         let current = panel.frame
-        let sameSize = abs(current.size.width - targetFrame.size.width) < 0.5
-            && abs(current.size.height - targetFrame.size.height) < 0.5
-        let targetCenter = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        let sameSize = abs(current.size.width - effectiveTarget.size.width) < 0.5
+            && abs(current.size.height - effectiveTarget.size.height) < 0.5
+        let targetCenter = CGPoint(x: effectiveTarget.midX, y: effectiveTarget.midY)
         let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(targetCenter) })
         let crossingScreens = (targetScreen != nil && panel.screen != nil && targetScreen != panel.screen)
 
         if sameSize && !crossingScreens {
-            if abs(current.origin.x - targetFrame.origin.x) >= 0.25
-                || abs(current.origin.y - targetFrame.origin.y) >= 0.25 {
-                panel.setFrameOrigin(targetFrame.origin)
+            if abs(current.origin.x - effectiveTarget.origin.x) >= 0.25
+                || abs(current.origin.y - effectiveTarget.origin.y) >= 0.25 {
+                panel.setFrameOrigin(effectiveTarget.origin)
             }
         } else {
-            panel.setFrame(targetFrame, display: crossingScreens, animate: false)
+            panel.setFrame(effectiveTarget, display: crossingScreens, animate: false)
             if crossingScreens && panel.isVisible && !panel.isMiniaturized {
                 panel.orderFrontRegardless()
             }

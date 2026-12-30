@@ -23,12 +23,18 @@ final class HotkeyManager {
 
     func start() {
         registerCarbonToggleHotKey()
-        installEventTapIfPossible()
+        syncEventTapToSettings()
     }
 
     func reload() {
         registerCarbonToggleHotKey()
-        if eventTap == nil {
+        syncEventTapToSettings()
+    }
+
+    private func syncEventTapToSettings() {
+        if SettingsStore.shared.settings.switchModifier == .disabled {
+            removeEventTap()
+        } else if eventTap == nil {
             installEventTapIfPossible()
         }
     }
@@ -113,6 +119,7 @@ final class HotkeyManager {
     // MARK: - Scoped Quick-Switch CGEventTap
 
     func installEventTapIfPossible() {
+        guard SettingsStore.shared.settings.switchModifier != .disabled else { return }
         guard eventTap == nil, AccessibilityHelper.isTrusted else { return }
 
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)

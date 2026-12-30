@@ -77,6 +77,50 @@ public enum WindowParkPlanner {
             && parkedSize.height <= activeWindowFrame.height + 2.0
     }
 
+    /// Determines whether parking a window currently at `currentFrame` to `parkOrigin` stays on the same
+    /// display — correctly handling both bottom-right (Pass 1) and bottom-left (Pass 2) corner parks.
+    public static func isParkOnSameScreen(
+        currentFrame: CGRect?,
+        parkOrigin: CGPoint,
+        windowSize: CGSize,
+        screens: [CGRect]
+    ) -> Bool {
+        guard screens.count > 1 else { return true }
+        guard let cur = currentFrame else { return false }
+
+        let curCenter = CGPoint(x: cur.midX, y: cur.midY)
+        let curIdx = screens.firstIndex(where: { $0.contains(curCenter) })
+            ?? largestIntersectingScreenIndex(for: cur, screens: screens)
+
+        let parkRect = CGRect(origin: parkOrigin, size: windowSize)
+        // A valid corner park overlaps its host screen by ~1pt in either the top-left (bottom-right park)
+        // or top-right (bottom-left park) corner; insetBy(-2, -2) handles floating-point rounding cleanly.
+        let dstIdx = screens.firstIndex(where: {
+            let expanded = $0.insetBy(dx: -2, dy: -2)
+            let inter = parkRect.intersection(expanded)
+            return !inter.isNull && !inter.isEmpty
+        })
+
+        guard let curIdx, let dstIdx else { return false }
+        return curIdx == dstIdx
+    }
+
+    private static func largestIntersectingScreenIndex(for rect: CGRect, screens: [CGRect]) -> Int? {
+        var bestIdx: Int?
+        var bestArea: CGFloat = 0
+        for (idx, screen) in screens.enumerated() {
+            let inter = rect.intersection(screen)
+            if !inter.isNull && !inter.isEmpty {
+                let area = inter.width * inter.height
+                if area > bestArea {
+                    bestArea = area
+                    bestIdx = idx
+                }
+            }
+        }
+        return bestIdx
+    }
+
     private static func bleedsOntoOtherScreen(
         origin: CGPoint,
         size: CGSize,

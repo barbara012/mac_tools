@@ -63,4 +63,42 @@ final class WindowParkPlannerTests: XCTestCase {
             targetContentFrame: content
         ))
     }
+
+    func testIsParkOnSameScreenHandlesBothBottomRightAndBottomLeftCornerParks() {
+        let screens = [
+            CGRect(x: 0, y: 0, width: 1512, height: 982),    // Left primary
+            CGRect(x: 1512, y: 0, width: 1920, height: 1080) // Right external
+        ]
+        let winSize = CGSize(width: 960, height: 722)
+
+        // Bottom-right park on Screen 1 (x = 3431, y = -721): same screen for window on Screen 1, cross for Screen 0
+        let rightPark = CGPoint(x: 3431, y: -721)
+        XCTAssertTrue(WindowParkPlanner.isParkOnSameScreen(
+            currentFrame: CGRect(x: 1800, y: 150, width: 960, height: 722),
+            parkOrigin: rightPark,
+            windowSize: winSize,
+            screens: screens
+        ))
+        XCTAssertFalse(WindowParkPlanner.isParkOnSameScreen(
+            currentFrame: CGRect(x: 200, y: 150, width: 960, height: 722),
+            parkOrigin: rightPark,
+            windowSize: winSize,
+            screens: screens
+        ))
+
+        // Bottom-left park on Screen 0 (Pass 2: x = -959, y = -721): touches Screen 0's bottom-left corner!
+        let leftPark = CGPoint(x: -959, y: -721)
+        XCTAssertTrue(WindowParkPlanner.isParkOnSameScreen(
+            currentFrame: CGRect(x: 200, y: 150, width: 960, height: 722),
+            parkOrigin: leftPark,
+            windowSize: winSize,
+            screens: screens
+        ))
+        XCTAssertFalse(WindowParkPlanner.isParkOnSameScreen(
+            currentFrame: CGRect(x: 1800, y: 150, width: 960, height: 722),
+            parkOrigin: leftPark,
+            windowSize: winSize,
+            screens: screens
+        ))
+    }
 }

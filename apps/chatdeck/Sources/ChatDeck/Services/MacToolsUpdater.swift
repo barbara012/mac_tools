@@ -101,6 +101,9 @@ public final class MacToolsUpdater: ObservableObject {
     private var activeTask: Task<Void, Never>?
     private var activeDownloadSession: URLSession?
     private var updateWindow: NSWindow?
+    private var updateWindowDelegate: MacToolsUpdateWindowDelegate?
+    private var lastReleaseTag: String = "latest"
+    private var lastReleaseURL: String = "https://github.com/\(repoSlug)/releases/latest"
 
     private var lastCheckDefaultsKey: String { "MacToolsUpdater.\(appID).lastCheck" }
     private var skippedVersionDefaultsKey: String { "MacToolsUpdater.\(appID).skippedVersion" }
@@ -135,6 +138,8 @@ public final class MacToolsUpdater: ObservableObject {
             self?.closeUpdateWindow()
         }))
         let win = NSWindow(contentViewController: host)
+        let delegate = MacToolsUpdateWindowDelegate(updater: self)
+        win.delegate = delegate
         win.title = "\(appDisplayName) 软件更新"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
@@ -143,6 +148,7 @@ public final class MacToolsUpdater: ObservableObject {
         win.isReleasedWhenClosed = false
         win.center()
         win.makeKeyAndOrderFront(nil)
+        self.updateWindowDelegate = delegate
         self.updateWindow = win
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -151,6 +157,7 @@ public final class MacToolsUpdater: ObservableObject {
         guard !status.isBusy else { return }
         updateWindow?.orderOut(nil)
         updateWindow = nil
+        updateWindowDelegate = nil
     }
 
     // MARK: - Pure Static Helpers (Swift 6 nonisolated & Unit-Testable)
@@ -378,6 +385,8 @@ public final class MacToolsUpdater: ObservableObject {
                     if !manual && skippedKey == remote.versionKey {
                         return
                     }
+                    self.lastReleaseTag = manifest.releaseTag
+                    self.lastReleaseURL = manifest.releaseURL
                     self.status = .available(remote, releaseTag: manifest.releaseTag, releaseURL: manifest.releaseURL)
                     if manual {
                         self.presentUpdateWindow()
@@ -411,7 +420,7 @@ public final class MacToolsUpdater: ObservableObject {
         activeTask?.cancel()
         activeTask = nil
         if case .downloading(let rel, _, _, _) = status {
-            status = .available(rel, releaseTag: "latest", releaseURL: "https://github.com/\(Self.repoSlug)/releases/latest")
+            status = .available(rel, releaseTag: lastReleaseTag, releaseURL: lastReleaseURL)
         }
     }
 
@@ -574,6 +583,10 @@ public final class MacToolsUpdater: ObservableObject {
                 }
             } catch {
                 try? fm.removeItem(at: workDir)
+                let nsErr = error as NSError
+                if Task.isCancelled || (nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled) {
+                    return
+                }
                 self.status = .failed(error.localizedDescription, release: release, releaseURL: releaseURL)
             }
         }
@@ -882,45 +895,22 @@ public final class MacToolsUpdater: ObservableObject {
     }
 
     private nonisolated static func runSync(_ executable: String, _ arguments: [String], timeout: Double) -> (code: Int32, err: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = arguments
-        let errPipe = Pipe()
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = errPipe
+        let res = runSyncOutput(executable, arguments, timeout: timeout)
+        return (res.code, res.err)
+    }
+}
 
-        let sem = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in sem.signal() }
-        do {
-            try p.run()
-        } catch {
-            try? errPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForWriting.close()
-            return (-1, error.localizedDescription)
-        }
+@MainActor
+private final class MacToolsUpdateWindowDelegate: NSObject, NSWindowDelegate {
+    private weak var updater: MacToolsUpdater?
 
-        final class Box: @unchecked Sendable { var data = Data() }
-        let box = Box()
-        let readSem = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            box.data = errPipe.fileHandleForReading.readDataToEndOfFile()
-            readSem.signal()
-        }
+    init(updater: MacToolsUpdater) {
+        self.updater = updater
+    }
 
-        if sem.wait(timeout: .now() + timeout) == .timedOut {
-            p.terminate()
-            if sem.wait(timeout: .now() + 0.25) == .timedOut && p.isRunning {
-                kill(p.processIdentifier, SIGKILL)
-                _ = sem.wait(timeout: .now() + 0.25)
-            }
-            try? errPipe.fileHandleForReading.close()
-            _ = readSem.wait(timeout: .now() + 0.25)
-            return (-2, "执行超时")
-        }
-        _ = readSem.wait(timeout: .now() + 1.0)
-        try? errPipe.fileHandleForReading.close()
-        let errText = String(data: box.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (p.terminationStatus, errText)
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let updater else { return true }
+        return !updater.status.isBusy
     }
 }
 
@@ -1213,7 +1203,7 @@ public struct MacToolsUpdateSheet: View {
                 .padding(.vertical, 6.5)
                 .background(Capsule().fill(controlBg))
 
-            if let url = URL(string: releaseURL) {
+            if let url = URL(string: releaseURL), url.scheme?.lowercased() == "https" {
                 Button("查看说明") { NSWorkspace.shared.open(url) }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.medium))
@@ -1253,7 +1243,7 @@ public struct MacToolsUpdateSheet: View {
                 .foregroundStyle(.secondary)
 
         case .failed(_, let release, let releaseURL):
-            if let raw = releaseURL, let url = URL(string: raw) {
+            if let raw = releaseURL, let url = URL(string: raw), url.scheme?.lowercased() == "https" {
                 Button("前往 Release") { NSWorkspace.shared.open(url) }
                     .buttonStyle(.plain)
                     .font(.caption.weight(.medium))

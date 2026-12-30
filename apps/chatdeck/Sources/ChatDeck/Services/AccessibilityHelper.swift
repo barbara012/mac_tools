@@ -1,18 +1,38 @@
 import AppKit
 import ApplicationServices
 import ChatDeckCore
+import Darwin
 import Foundation
 
 private typealias CGSConnectionID = UInt32
 
-@_silgen_name("_AXUIElementGetWindow")
-private func _AXUIElementGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
+/// Dynamically resolves private macOS WindowServer/AX SPIs via `dlsym` so ChatDeck gains ~10µs
+/// live bounds & direct CGWindowID lookup without risking a dyld launch crash if Apple ever renames
+/// or removes a private symbol in a future macOS release (public CGWindowList fallbacks handle nil).
+private final class PrivateWindowSPIs: @unchecked Sendable {
+    static let shared = PrivateWindowSPIs()
 
-@_silgen_name("CGSMainConnectionID")
-private func CGSMainConnectionID() -> CGSConnectionID
+    typealias AXUIElementGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    typealias CGSMainConnectionIDFn = @convention(c) () -> CGSConnectionID
+    typealias CGSGetWindowBoundsFn = @convention(c) (CGSConnectionID, CGWindowID, UnsafeMutablePointer<CGRect>) -> CGError
 
-@_silgen_name("CGSGetWindowBounds")
-private func CGSGetWindowBounds(_ cid: CGSConnectionID, _ wid: CGWindowID, _ rect: UnsafeMutablePointer<CGRect>) -> CGError
+    let axUIElementGetWindow: AXUIElementGetWindowFn?
+    let cgsMainConnectionID: CGSMainConnectionIDFn?
+    let cgsGetWindowBounds: CGSGetWindowBoundsFn?
+
+    private init() {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        self.axUIElementGetWindow = dlsym(rtldDefault, "_AXUIElementGetWindow").map {
+            unsafeBitCast($0, to: AXUIElementGetWindowFn.self)
+        }
+        self.cgsMainConnectionID = dlsym(rtldDefault, "CGSMainConnectionID").map {
+            unsafeBitCast($0, to: CGSMainConnectionIDFn.self)
+        }
+        self.cgsGetWindowBounds = dlsym(rtldDefault, "CGSGetWindowBounds").map {
+            unsafeBitCast($0, to: CGSGetWindowBoundsFn.self)
+        }
+    }
+}
 
 /// Thread-safe wrapper around AXUIElement for passing across boundaries when needed.
 final class AXElementBox: @unchecked Sendable, Equatable {
@@ -74,6 +94,20 @@ enum AccessibilityHelper {
 
     // MARK: - AX Attribute Helpers
 
+    /// Short AX IPC timeout (seconds) so a beachballing/stalled chat app never freezes ChatDeck
+    /// or causes global keyboard event taps to time out (macOS default is 6.0s).
+    static let defaultMessagingTimeout: Float = 0.35
+
+    static func makeApplicationElement(pid: pid_t, timeout: Float = defaultMessagingTimeout) -> AXUIElement {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, timeout)
+        return appElement
+    }
+
+    static func applyMessagingTimeout(_ element: AXUIElement, timeout: Float = defaultMessagingTimeout) {
+        AXUIElementSetMessagingTimeout(element, timeout)
+    }
+
     static func copyAttribute(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
@@ -125,7 +159,8 @@ enum AccessibilityHelper {
     /// drag/resize bounds directly from WindowServer at 120Hz with zero cross-process AX IPC lag.
     static func cgWindowID(for window: AXUIElement, pid: pid_t) -> CGWindowID? {
         var wid: CGWindowID = 0
-        if _AXUIElementGetWindow(window, &wid) == .success, wid != 0 {
+        if let getWin = PrivateWindowSPIs.shared.axUIElementGetWindow,
+           getWin(window, &wid) == .success, wid != 0 {
             return wid
         }
 
@@ -160,13 +195,45 @@ enum AccessibilityHelper {
         return bestDistance < 20 ? bestID : nil
     }
 
+    /// Finds the primary on-screen normal (layer 0) window for a PID using public CoreGraphics
+    /// `CGWindowListCopyWindowInfo` (requires zero Accessibility permissions — used to align & follow
+    /// OS-protected apps such as Apple Messages / `com.apple.MobileSMS` where macOS returns `kAXErrorAPIDisabled`).
+    static func findPrimaryOnScreenCGWindow(for pid: pid_t) -> (windowID: CGWindowID, cocoaFrame: CGRect)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+
+        var best: (windowID: CGWindowID, cocoaFrame: CGRect, area: CGFloat)?
+        for info in list {
+            guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
+                  let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let num = info[kCGWindowNumber as String] as? UInt32, num != 0,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width >= 260, bounds.height >= 220 else {
+                continue
+            }
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            guard alpha > 0.01 else { continue }
+
+            let area = bounds.width * bounds.height
+            if best == nil || area > best!.area {
+                best = (num, axToCocoa(bounds), area)
+            }
+        }
+        guard let best else { return nil }
+        return (best.windowID, best.cocoaFrame)
+    }
+
     /// Queries live window bounds directly from WindowServer (`CGSGetWindowBounds`, ~0.01ms, zero heap allocations)
     /// with public `CGWindowListCopyWindowInfo` fallback. Safe to run on every hardware VSYNC frame (120Hz/144Hz).
     static func liveWindowCocoaFrame(windowID: CGWindowID) -> CGRect? {
         guard windowID != 0 else { return nil }
 
         var cgBounds = CGRect.zero
-        if CGSGetWindowBounds(CGSMainConnectionID(), windowID, &cgBounds) == .success,
+        if let mainConn = PrivateWindowSPIs.shared.cgsMainConnectionID,
+           let getBounds = PrivateWindowSPIs.shared.cgsGetWindowBounds,
+           getBounds(mainConn(), windowID, &cgBounds) == .success,
            cgBounds.width > 1, cgBounds.height > 1 {
             return axToCocoa(cgBounds)
         }
@@ -336,12 +403,54 @@ enum AccessibilityHelper {
         return nil
     }
 
-    static func windows(for pid: pid_t) -> [AXUIElement] {
-        let appElement = AXUIElementCreateApplication(pid)
-        guard let raw = copyAttribute(appElement, kAXWindowsAttribute) as? [AXUIElement] else {
-            return []
+    /// Probes whether macOS allows Accessibility queries on a specific target PID.
+    /// Returns `.apiDisabled` (-25211) on OS-protected apps (such as Apple Messages / `com.apple.MobileSMS`
+    /// on macOS 26/27) even when `AXIsProcessTrusted() == true`.
+    static func probeApplicationAXAccess(for pid: pid_t) -> AXError {
+        let appElement = makeApplicationElement(pid: pid)
+        var value: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value)
+        if err == .apiDisabled {
+            // Double-check against AXMainWindow to distinguish genuine per-app protection from transient states.
+            var mainVal: CFTypeRef?
+            let mainErr = AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &mainVal)
+            if mainErr == .apiDisabled {
+                return .apiDisabled
+            }
+            return mainErr
         }
-        return raw
+        return err
+    }
+
+    static func windows(for pid: pid_t) -> [AXUIElement] {
+        let appElement = makeApplicationElement(pid: pid)
+        var result: [AXUIElement] = []
+
+        func appendUnique(_ el: AXUIElement) {
+            if !result.contains(where: { CFEqual($0, el) }) {
+                applyMessagingTimeout(el)
+                result.append(el)
+            }
+        }
+
+        if let raw = copyAttribute(appElement, kAXWindowsAttribute) as? [AXUIElement] {
+            for w in raw { appendUnique(w) }
+        }
+        // Mac Catalyst / Electron fallback: some apps expose their active window via
+        // AXMainWindow / AXFocusedWindow / AXChildren even when AXWindows is empty.
+        for attr in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+            if let candidate = copyAttribute(appElement, attr),
+               CFGetTypeID(candidate) == AXUIElementGetTypeID() {
+                appendUnique(candidate as! AXUIElement)
+            }
+        }
+        if result.isEmpty,
+           let children = copyAttribute(appElement, kAXChildrenAttribute) as? [AXUIElement] {
+            for child in children where stringAttribute(child, kAXRoleAttribute) == kAXWindowRole {
+                appendUnique(child)
+            }
+        }
+        return result
     }
 
     /// Ultra-fast single-IPC lookup for the main window right after an app wakes from `hide()` (notably Qt WeChat 4.x).
@@ -355,11 +464,12 @@ enum AccessibilityHelper {
         preferredFrame: CGRect?
     ) -> (window: AXUIElement, windowID: CGWindowID?)? {
         let pid = runningApp.processIdentifier
-        let appElement = AXUIElementCreateApplication(pid)
+        let appElement = makeApplicationElement(pid: pid)
 
         func rawWindowID(_ el: AXUIElement) -> CGWindowID? {
+            guard let getWin = PrivateWindowSPIs.shared.axUIElementGetWindow else { return nil }
             var wid: CGWindowID = 0
-            guard _AXUIElementGetWindow(el, &wid) == .success, wid != 0 else { return nil }
+            guard getWin(el, &wid) == .success, wid != 0 else { return nil }
             return wid
         }
 
@@ -368,6 +478,7 @@ enum AccessibilityHelper {
                 if let candidate = copyAttribute(appElement, attr),
                    CFGetTypeID(candidate) == AXUIElementGetTypeID() {
                     let el = candidate as! AXUIElement
+                    applyMessagingTimeout(el)
                     if rawWindowID(el) == expectedWID {
                         return (el, expectedWID)
                     }

@@ -102,8 +102,9 @@ final class AppIconCache {
     private init() {}
 
     func icon(for app: ManagedApp) -> NSImage {
+        let key = "\(app.bundleIdentifier)@128"
         lock.lock()
-        if let cached = cache[app.bundleIdentifier] {
+        if let cached = cache[key] {
             lock.unlock()
             return cached
         }
@@ -120,14 +121,15 @@ final class AppIconCache {
 
         let rasterized = rasterize(source, pixelSize: 128)
         lock.lock()
-        cache[app.bundleIdentifier] = rasterized
+        cache[key] = rasterized
         lock.unlock()
         return rasterized
     }
 
     func icon(forPath path: String, bundleID: String) -> NSImage {
+        let key = "\(bundleID)@96"
         lock.lock()
-        if let cached = cache[bundleID] {
+        if let cached = cache[key] {
             lock.unlock()
             return cached
         }
@@ -136,7 +138,7 @@ final class AppIconCache {
         let source = NSWorkspace.shared.icon(forFile: path)
         let rasterized = rasterize(source, pixelSize: 96)
         lock.lock()
-        cache[bundleID] = rasterized
+        cache[key] = rasterized
         lock.unlock()
         return rasterized
     }

@@ -198,19 +198,18 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     @Published private(set) var selectedAppID: UUID?
     @Published private(set) var runningBundleIDs: Set<String> = []
+    @Published private(set) var installedBundleIDs: Set<String> = []
     @Published private(set) var hasAccessibilityPermission: Bool = AccessibilityHelper.isTrusted
     @Published private(set) var stageState: StageState = .hidden
     @Published private(set) var isMaximized: Bool = false
     @Published private(set) var isWorkspaceHidden: Bool = false
+    /// Bundle IDs whose Accessibility API is restricted by macOS itself (e.g. Apple Messages `com.apple.MobileSMS`),
+    /// handled automatically via instant pass-through focus switching without stalling on a loading card.
+    @Published private(set) var axProtectedBundleIDs: Set<String> = []
 
-    /// Set to true while Settings or Add App sheet/window is open so focus stays in ChatDeck.
-    var isAuxiliaryWindowOpen: Bool = false
-
-    /// Checks both the explicit flag (set before `showWindow`) and actual visible auxiliary windows
-    /// (Settings, AppPicker, MacToolsUpdater update sheet, or alerts) so closing one window when two
-    /// are open never drops the guard prematurely.
+    /// Checks actual visible auxiliary windows (Settings, AppPicker, MacToolsUpdater update sheet, or alerts)
+    /// directly from AppKit so opening/closing multiple auxiliary windows can never desync a boolean flag.
     private var hasVisibleAuxiliaryWindow: Bool {
-        if isAuxiliaryWindowOpen { return true }
         let sidebarWin = sidebarController?.window
         let stageWin = stageController?.window
         return NSApp.windows.contains { win in
@@ -269,6 +268,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     private var observedWindowID: CGWindowID?
     private var observedWindowResizable: Bool = true
     private var didHideOthersForCurrentMove = false
+    private var readOnlyNeedsPersistAfterDrag = false
 
     private let axPusher = AXFramePusher()
     private let preSyncQueue = DispatchQueue(label: "com.chatdeck.preSyncHidden", qos: .userInteractive)
@@ -291,6 +291,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     private var trackingTimer: Timer?
     private var watchdogMissCount: Int = 0
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var screenParamObserver: NSObjectProtocol?
     private var cancellables: Set<AnyCancellable> = []
 
     private var nowTime: TimeInterval {
@@ -307,6 +308,18 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     private var hasActiveNativeWindow: Bool {
         stageState == .hidden && observedWindow != nil && selectedApp?.isDetached != true
+    }
+
+    private var hasActiveReadOnlyCGWindow: Bool {
+        stageState == .hidden && observedWindow == nil && observedWindowID != nil && selectedApp?.isDetached != true
+    }
+
+    private var isChatDeckOrSelectedAppFrontmost: Bool {
+        guard let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
+        let selfBundle = Bundle.main.bundleIdentifier ?? "com.chatdeck.app"
+        if frontBundle == selfBundle { return true }
+        if let activeBundle = selectedApp?.bundleIdentifier, frontBundle == activeBundle { return true }
+        return false
     }
 
     private override init() {
@@ -329,11 +342,12 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     func start() {
         hasAccessibilityPermission = AccessibilityHelper.isTrusted
         refreshRunningApps()
+        refreshInstalledApps()
         observeWorkspaceNotifications()
+        observeScreenParameters()
         observeSettingsChanges()
         startPermissionWatcher()
         startIdleWatchdog()
-        installVSyncDisplayLink()
 
         DockBadgeMonitor.shared.start()
         HotkeyManager.shared.onToggleWorkspace = { [weak self] in
@@ -344,9 +358,10 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
         HotkeyManager.shared.start()
 
-        // Position windows before showing
+        // Position windows before showing & installing displayLink so CADisplayLink binds to the target display.
         applyFramesToOwnWindows(updateSidebar: true, updateStage: true)
         sidebarController?.showWindow(nil)
+        installVSyncDisplayLink()
 
         // Pick initial app: last selected, or first running managed app, or first preset
         let apps = SettingsStore.shared.apps
@@ -387,13 +402,19 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             nc.removeObserver(token)
         }
         workspaceObservers.removeAll()
+
+        if let token = screenParamObserver {
+            NotificationCenter.default.removeObserver(token)
+            screenParamObserver = nil
+        }
     }
 
-    /// Ensures no chat app is stranded hidden or corner-parked when quitting ChatDeck.
+    /// Ensures no chat app is stranded hidden or corner-parked when quitting ChatDeck,
+    /// using a bounded wait so a stalled background app can never block quit indefinitely.
     func prepareForTermination() {
         preSyncGen.bump()
         stop()
-        restoreCornerParkedAppsIfNeeded(to: contentFrame)
+        restoreCornerParkedAppsBoundedForTermination(to: contentFrame, timeout: 0.6)
         if let app = selectedApp?.runningApplication(), app.isHidden {
             app.unhide()
         }
@@ -635,33 +656,85 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
     }
 
-    /// Synchronously drains any in-flight `preSyncQueue` park/preSync work and restores any corner-parked
-    /// app back to `targetContent` (used before quitting, detaching, or hiding the entire workspace).
-    private func restoreCornerParkedAppsIfNeeded(to targetContent: CGRect, onlyBundleID: String? = nil) {
+    /// Asynchronously restores any corner-parked apps (Qt WeChat) on `preSyncQueue` without ever blocking
+    /// the Main Thread, then runs `completion` on `@MainActor`.
+    private func restoreCornerParkedAppsAsync(
+        to targetContent: CGRect,
+        onlyBundleID: String? = nil,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        guard hasAccessibilityPermission else {
+            completion?()
+            return
+        }
+        let gen = preSyncGen.bump()
+        let targets = collectCornerParkRestoreCandidates(onlyBundleID: onlyBundleID)
+        guard !targets.isEmpty else {
+            completion?()
+            return
+        }
+        let screenFrames = NSScreen.screens.map(\.frame)
+        let gate = preSyncGen
+        preSyncQueue.async { [weak self] in
+            if gate.current == gen {
+                Self.performCornerParkRestore(targets: targets, targetContent: targetContent, screenFrames: screenFrames)
+            }
+            if let completion {
+                Task { @MainActor [weak self] in
+                    _ = self
+                    completion()
+                }
+            }
+        }
+    }
+
+    /// Bounded synchronous corner-park restoration used strictly inside `prepareForTermination()`.
+    private func restoreCornerParkedAppsBoundedForTermination(to targetContent: CGRect, timeout: TimeInterval) {
         guard hasAccessibilityPermission else { return }
         preSyncGen.bump()
-        preSyncQueue.sync {}
-
+        let targets = collectCornerParkRestoreCandidates(onlyBundleID: nil)
+        guard !targets.isEmpty else { return }
         let screenFrames = NSScreen.screens.map(\.frame)
+        let sem = DispatchSemaphore(value: 0)
+        preSyncQueue.async {
+            Self.performCornerParkRestore(targets: targets, targetContent: targetContent, screenFrames: screenFrames)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + timeout)
+    }
+
+    private func collectCornerParkRestoreCandidates(
+        onlyBundleID: String?
+    ) -> [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)] {
+        var targets: [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)] = []
         for app in SettingsStore.shared.apps {
             guard cornerParkBundles.contains(app.bundleIdentifier) else { continue }
             if let onlyBundleID, app.bundleIdentifier != onlyBundleID { continue }
             guard let running = app.runningApplication(), !running.isHidden, !running.isTerminated else { continue }
             let pid = running.processIdentifier
+            targets.append((running, cachedMainWindows[pid], cachedMainWindowIDs[pid]))
+        }
+        return targets
+    }
+
+    private nonisolated static func performCornerParkRestore(
+        targets: [(running: NSRunningApplication, cached: AXElementBox?, wid: CGWindowID?)],
+        targetContent: CGRect,
+        screenFrames: [CGRect]
+    ) {
+        for entry in targets {
+            guard !entry.running.isHidden, !entry.running.isTerminated else { continue }
+            let pid = entry.running.processIdentifier
             guard let resolved = Self.resolveLiveMainWindow(
-                for: running,
-                cached: cachedMainWindows[pid]?.element,
+                for: entry.running,
+                cached: entry.cached?.element,
                 preferredFrame: targetContent
             ) else {
                 continue
             }
             let win = resolved.window
-            let wid = (resolved.refreshed ? nil : cachedMainWindowIDs[pid])
+            let wid = (resolved.refreshed ? nil : entry.wid)
                 ?? AccessibilityHelper.cgWindowID(for: win, pid: pid)
-            if resolved.refreshed {
-                cachedMainWindows[pid] = AXElementBox(win)
-                if let wid { cachedMainWindowIDs[pid] = wid }
-            }
             let cur = wid.flatMap { AccessibilityHelper.liveWindowCocoaFrame(windowID: $0) }
                 ?? AccessibilityHelper.windowCocoaFrame(win)
             if let cur, WindowParkPlanner.isWindowParked(cur, screens: screenFrames) {
@@ -699,6 +772,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 scheduleSaveWorkspaceFrame(workspace: ws, content: content)
             }
         }
+        updateDisplayLinkPowerState()
     }
 
     /// Ultra-fast (~10µs) WindowServer-only frame read; safe inside 120Hz VSYNC (NEVER blocks on AX IPC).
@@ -717,14 +791,33 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     private func areFramesOnSameScreen(_ a: CGRect, _ b: CGRect) -> Bool {
         let screens = NSScreen.screens
         guard screens.count > 1 else { return true }
-        let centerA = CGPoint(x: a.midX, y: a.midY)
-        let centerB = CGPoint(x: b.midX, y: b.midY)
-        let screenA = screens.first(where: { $0.frame.contains(centerA) })
-        let screenB = screens.first(where: { $0.frame.contains(centerB) })
-        if let screenA, let screenB {
-            return screenA == screenB
+
+        func screenFor(_ rect: CGRect) -> NSScreen? {
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            if let direct = screens.first(where: { $0.frame.contains(center) }) {
+                return direct
+            }
+            var bestScreen: NSScreen?
+            var bestArea: CGFloat = 0
+            for screen in screens {
+                let inter = rect.intersection(screen.frame)
+                if !inter.isNull && !inter.isEmpty {
+                    let area = inter.width * inter.height
+                    if area > bestArea {
+                        bestArea = area
+                        bestScreen = screen
+                    }
+                }
+            }
+            return bestScreen
         }
-        return true
+
+        guard let screenA = screenFor(a), let screenB = screenFor(b) else {
+            // Conservatively treat off-screen / corner-parked frames as cross-display so
+            // `sizePositionSize` guarantees reliable landing on the destination display.
+            return false
+        }
+        return screenA == screenB
     }
 
     private func pushActiveAppFrame(_ targetContent: CGRect, setSize: Bool, fullSettle: Bool) {
@@ -788,6 +881,19 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         isMaximized = false
         preMaximizeFrame = nil
         preSyncGen.bump()
+
+        if hasActiveReadOnlyCGWindow,
+           let wid = observedWindowID,
+           let pid = observedPID,
+           let liveFrame = AccessibilityHelper.liveWindowCocoaFrame(windowID: wid) {
+            if isWorkspaceHidden {
+                isWorkspaceHidden = false
+                sidebarController?.showWindow(nil)
+            }
+            bindReadOnlyCGWindow(pid: pid, windowID: wid, liveFrame: liveFrame)
+            return
+        }
+
         let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
             ?? CGRect(x: 100, y: 100, width: 1440, height: 900)
         let w = min(AppSettings.defaultWorkspaceSize.width, visible.width - 80)
@@ -984,6 +1090,11 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
                 if let running = runningApp ?? app.runningApplication(), !running.isTerminated {
                     let pid = running.processIdentifier
+                    if AccessibilityHelper.isTrusted && AccessibilityHelper.probeApplicationAXAccess(for: pid) == .apiDisabled {
+                        self.launchPollTask = nil
+                        self.attachSystemProtectedApp(app, running: running)
+                        return
+                    }
                     let cached = self.cachedMainWindows[pid]?.element
                     let expectedWID = self.cachedMainWindowIDs[pid]
                     if AccessibilityHelper.fastActiveMainWindow(
@@ -1010,6 +1121,91 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
     }
 
+    private func startReadOnlyCGWindowPoll(pid: pid_t, epoch: Int) {
+        launchPollTask?.cancel()
+        launchPollTask = Task { [weak self] in
+            for _ in 0..<120 {
+                if Task.isCancelled { return }
+                guard let self, self.selectionEpoch == epoch else { return }
+                if let cg = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: pid) {
+                    self.launchPollTask = nil
+                    self.bindReadOnlyCGWindow(pid: pid, windowID: cg.windowID, liveFrame: cg.cocoaFrame)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            if let self, self.selectionEpoch == epoch {
+                self.launchPollTask = nil
+            }
+        }
+    }
+
+    private func attachSystemProtectedApp(_ app: ManagedApp, running: NSRunningApplication) {
+        let epoch = selectionEpoch
+        let pid = running.processIdentifier
+        axProtectedBundleIDs.insert(app.bundleIdentifier)
+        detachAXObserver()
+        readOnlyNeedsPersistAfterDrag = false
+        isMaximized = false
+        preMaximizeFrame = nil
+        syncController.resetToIdle(observedAppFrame: nil)
+        updateStageState(.hidden)
+        hideOtherManagedApps(except: app.bundleIdentifier)
+
+        if running.isHidden {
+            running.unhide()
+        }
+
+        if let cg = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: pid) {
+            bindReadOnlyCGWindow(pid: pid, windowID: cg.windowID, liveFrame: cg.cocoaFrame)
+        } else {
+            // Wait briefly for the protected app to finish cold-launching or unhiding its window,
+            // then snap the sidebar right onto its exact left edge and height.
+            startReadOnlyCGWindowPoll(pid: pid, epoch: epoch)
+        }
+
+        if let url = app.resolveAppURL() {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self, self.selectionEpoch == epoch else { return }
+                    if self.observedWindowID == nil,
+                       let cg = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: pid) {
+                        self.bindReadOnlyCGWindow(pid: pid, windowID: cg.windowID, liveFrame: cg.cocoaFrame)
+                    } else {
+                        self.sidebarController?.orderBesideActiveApp(
+                            relativeTo: self.observedWindowID,
+                            activePID: pid,
+                            onlyIfFrontmost: false
+                        )
+                    }
+                }
+            }
+        } else {
+            running.activate(options: [])
+            sidebarController?.orderBesideActiveApp(relativeTo: observedWindowID, activePID: pid, onlyIfFrontmost: false)
+        }
+    }
+
+    private func bindReadOnlyCGWindow(pid: pid_t, windowID: CGWindowID, liveFrame: CGRect) {
+        launchPollTask?.cancel()
+        launchPollTask = nil
+        observedPID = pid
+        observedWindow = nil
+        observedWindowID = windowID
+        observedWindowResizable = false
+        cachedMainWindowIDs[pid] = windowID
+
+        let changed = syncController.adoptReadOnlyAppFrame(liveFrame)
+        applyFramesToOwnWindows(updateSidebar: true, updateStage: false)
+        sidebarController?.orderBesideActiveApp(relativeTo: windowID, activePID: pid, onlyIfFrontmost: false)
+        updateDisplayLinkPowerState()
+        if changed {
+            scheduleSaveWorkspaceFrame()
+        }
+    }
+
     private func attachAndFocusRunningApp(_ app: ManagedApp, running: NSRunningApplication, previousApp: ManagedApp?) {
         let epoch = selectionEpoch
         suppressExternalActivationUntil = Date().addingTimeInterval(0.65)
@@ -1018,6 +1214,14 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         let wasHidden = running.isHidden
         let pid = running.processIdentifier
         let cached = cachedMainWindows[pid]?.element
+
+        // Detect OS-protected apps (e.g. Apple Messages / `com.apple.MobileSMS` on macOS 26/27) where
+        // macOS itself returns `kAXErrorAPIDisabled` despite `AXIsProcessTrusted() == true`.
+        // Switch via instant pass-through activation instead of hanging on the "Opening..." loading screen.
+        if AccessibilityHelper.isTrusted && AccessibilityHelper.probeApplicationAXAccess(for: pid) == .apiDisabled {
+            attachSystemProtectedApp(app, running: running)
+            return
+        }
 
         if wasHidden {
             let skipPreHiddenMove = cornerParkBundles.contains(app.bundleIdentifier)
@@ -1225,6 +1429,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             }
         }
         if !Task.isCancelled && selectionEpoch == epoch {
+            inFlightUnhides.remove(app.bundleIdentifier)
             launchPollTask = nil
             reopenOrShowNoWindow(app: app, running: running, previousApp: previousApp, epoch: epoch)
         }
@@ -1432,11 +1637,23 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     }
 
     private func hideAllManagedApps() {
+        let hideEpoch = selectionEpoch
         preSyncGen.bump()
-        restoreCornerParkedAppsIfNeeded(to: contentFrame)
-        for app in SettingsStore.shared.apps where !app.isDetached {
+        let nonCornerApps = SettingsStore.shared.apps.filter { !$0.isDetached && !cornerParkBundles.contains($0.bundleIdentifier) }
+        for app in nonCornerApps {
             if let running = app.runningApplication(), !running.isHidden {
                 running.hide()
+            }
+        }
+        restoreCornerParkedAppsAsync(to: contentFrame) { [weak self] in
+            guard let self, self.selectionEpoch == hideEpoch,
+                  self.isWorkspaceHidden || (self.sidebarController?.window?.isMiniaturized == true) else {
+                return
+            }
+            for app in SettingsStore.shared.apps where !app.isDetached && self.cornerParkBundles.contains(app.bundleIdentifier) {
+                if let running = app.runningApplication(), !running.isHidden {
+                    running.hide()
+                }
             }
         }
     }
@@ -1515,15 +1732,12 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     continue
                 }
                 let parkRect = CGRect(origin: parkOrigin, size: winSize)
-                let sameScreen: Bool = {
-                    guard let cur, screenFrames.count > 1 else { return true }
-                    let curCenter = CGPoint(x: cur.midX, y: cur.midY)
-                    let hostCenter = CGPoint(x: parkOrigin.x, y: parkOrigin.y + winSize.height)
-                    let curIdx = screenFrames.firstIndex(where: { $0.contains(curCenter) })
-                    let dstIdx = screenFrames.firstIndex(where: { $0.insetBy(dx: -2, dy: -2).contains(hostCenter) })
-                    if let curIdx, let dstIdx { return curIdx == dstIdx }
-                    return false
-                }()
+                let sameScreen = WindowParkPlanner.isParkOnSameScreen(
+                    currentFrame: cur,
+                    parkOrigin: parkOrigin,
+                    windowSize: winSize,
+                    screens: screenFrames
+                )
                 if sameScreen {
                     let axPt = AccessibilityHelper.cocoaToAX(parkRect).origin
                     _ = AccessibilityHelper.setWindowPosition(win, axPoint: axPt)
@@ -1557,6 +1771,17 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             selectApp(app)
             return
         }
+
+        if hasActiveReadOnlyCGWindow || axProtectedBundleIDs.contains(app.bundleIdentifier) {
+            let pid = running.processIdentifier
+            if let cg = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: pid) {
+                bindReadOnlyCGWindow(pid: pid, windowID: cg.windowID, liveFrame: cg.cocoaFrame)
+            } else {
+                attachSystemProtectedApp(app, running: running)
+            }
+            return
+        }
+
         let cached = cachedMainWindows[running.processIdentifier]?.element
         guard let mainWin = AccessibilityHelper.findMainWindow(for: running, cachedWindow: cached, preferredFrame: contentFrame) else {
             selectApp(app)
@@ -1589,7 +1814,18 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     /// Toggles maximize-to-visible-screen (green traffic light), avoiding macOS native fullscreen space isolation.
     func toggleMaximize() {
         preSyncGen.bump()
-        let screen = screenForWorkspace()
+        // OS-protected apps (e.g. Apple Messages) cannot be resized via Accessibility; keep sidebar aligned
+        // instead of toggling `isMaximized` into a state that fights the 120Hz reverse-lock.
+        if hasActiveReadOnlyCGWindow,
+           let wid = observedWindowID,
+           let pid = observedPID,
+           let liveFrame = AccessibilityHelper.liveWindowCocoaFrame(windowID: wid) {
+            isMaximized = false
+            preMaximizeFrame = nil
+            bindReadOnlyCGWindow(pid: pid, windowID: wid, liveFrame: liveFrame)
+            return
+        }
+        guard let screen = screenForWorkspace() else { return }
         let visible = screen.visibleFrame
 
         let nextWorkspace: CGRect
@@ -1649,9 +1885,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pendingDisplayLinkRebind = false
-            let wasPaused = self.vsyncDisplayLink?.isPaused ?? false
             self.installVSyncDisplayLink()
-            self.vsyncDisplayLink?.isPaused = wasPaused
+            self.updateDisplayLinkPowerState()
         }
     }
 
@@ -1713,6 +1948,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     /// Called when user clicks ChatDeck in the Dock or Cmd+Tabs to ChatDeck.
     func handleChatDeckBecameActive() {
+        updateDisplayLinkPowerState()
         guard !hasVisibleAuxiliaryWindow else { return }
 
         // Never interrupt an active drag, active follow, or our own transitions!
@@ -1764,10 +2000,20 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             now: nowTime
         )
         executeSyncActions(actions)
+        updateDisplayLinkPowerState()
     }
 
     func handleOwnWindowPointerUp(isStage: Bool) {
         didHideOthersForCurrentMove = false
+        if !isStage && hasActiveReadOnlyCGWindow,
+           let wid = observedWindowID,
+           let liveFrame = AccessibilityHelper.liveWindowCocoaFrame(windowID: wid) {
+            // Re-glue sidebar to the OS-protected window (since macOS blocks moving it via AX).
+            _ = syncController.adoptReadOnlyAppFrame(liveFrame)
+            applyFramesToOwnWindows(updateSidebar: true, updateStage: false)
+            updateDisplayLinkPowerState()
+            return
+        }
         let actions = syncController.endOwnWindowInteraction(
             hasActiveNativeWindow: isStage ? false : hasActiveNativeWindow,
             now: nowTime
@@ -1872,13 +2118,14 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             )
             stageController?.orderBesideSidebar()
         }
+        updateDisplayLinkPowerState()
     }
 
-    private func screenForWorkspace() -> NSScreen {
+    private func screenForWorkspace() -> NSScreen? {
         let center = CGPoint(x: workspaceFrame.midX, y: workspaceFrame.midY)
         return NSScreen.screens.first(where: { $0.frame.contains(center) })
             ?? NSScreen.main
-            ?? NSScreen.screens.first!
+            ?? NSScreen.screens.first
     }
 
     // MARK: - AXObserver (Tracks Active App Move / Resize / Close)
@@ -1913,7 +2160,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         let err = AXObserverCreate(pid, callback, &observer)
         guard err == .success, let observer else { return }
 
-        let appElement = AXUIElementCreateApplication(pid)
+        let appElement = AccessibilityHelper.makeApplicationElement(pid: pid)
+        AccessibilityHelper.applyMessagingTimeout(window)
         AXObserverAddNotification(observer, window, kAXMovedNotification as CFString, nil)
         AXObserverAddNotification(observer, window, kAXResizedNotification as CFString, nil)
         AXObserverAddNotification(observer, window, kAXUIElementDestroyedNotification as CFString, nil)
@@ -2031,8 +2279,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         guard let window = sidebarController?.window else { return }
         let link = window.displayLink(target: self, selector: #selector(vsyncTick(_:)))
         link.add(to: .main, forMode: .common)
-        link.isPaused = false
         vsyncDisplayLink = link
+        updateDisplayLinkPowerState()
     }
 
     private func removeVSyncDisplayLink() {
@@ -2040,8 +2288,60 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         vsyncDisplayLink = nil
     }
 
+    /// Pauses the 120Hz hardware VSYNC displayLink when ChatDeck is idle and backgrounded (0.0% idle CPU/battery),
+    /// and instantly wakes it whenever ChatDeck or the active chat app is frontmost, dragging, or settling.
+    private func updateDisplayLinkPowerState() {
+        guard let link = vsyncDisplayLink else { return }
+        if isWorkspaceHidden || (sidebarController?.window?.isMiniaturized == true) {
+            if !link.isPaused { link.isPaused = true }
+            return
+        }
+
+        let needsContinuousTick: Bool
+        switch syncController.mode {
+        case .draggingShell, .settlingShell, .followingApp:
+            needsContinuousTick = true
+        case .idle:
+            let hasLiveTarget = hasActiveNativeWindow || hasActiveReadOnlyCGWindow
+            needsContinuousTick = syncController.hasPendingIdlePersist
+                || readOnlyNeedsPersistAfterDrag
+                || (hasLiveTarget && (isChatDeckOrSelectedAppFrontmost || isPrimaryMouseButtonDown))
+        }
+
+        if link.isPaused == needsContinuousTick {
+            link.isPaused = !needsContinuousTick
+        }
+    }
+
     @objc private func vsyncTick(_ link: CADisplayLink) {
-        guard !isWorkspaceHidden else { return }
+        guard !isWorkspaceHidden else {
+            link.isPaused = true
+            return
+        }
+
+        // 120Hz reverse-lock for OS-protected apps (e.g. Apple Messages) where macOS blocks AX writes
+        // but public CoreGraphics `CGSGetWindowBounds` provides exact real-time window geometry:
+        // dragging or resizing Messages smoothly glides & resizes ChatDeck's Liquid Glass sidebar with it!
+        if hasActiveReadOnlyCGWindow, let wid = observedWindowID {
+            // Do not fight the user's own sidebar drag or resize; `handleOwnWindowPointerUp` re-glues on release.
+            if !isOwnWindowInLiveResize && !syncController.isPointerDownInOwnWindow,
+               let liveFrame = AccessibilityHelper.liveWindowCocoaFrame(windowID: wid) {
+                let moved = syncController.adoptReadOnlyAppFrame(liveFrame)
+                if moved {
+                    applyFramesToOwnWindows(updateSidebar: true, updateStage: false)
+                    if isPrimaryMouseButtonDown {
+                        readOnlyNeedsPersistAfterDrag = true
+                    } else {
+                        scheduleSaveWorkspaceFrame()
+                    }
+                } else if readOnlyNeedsPersistAfterDrag && !isPrimaryMouseButtonDown {
+                    readOnlyNeedsPersistAfterDrag = false
+                    scheduleSaveWorkspaceFrame()
+                }
+            }
+            updateDisplayLinkPowerState()
+            return
+        }
 
         let liveFrame: CGRect?
         if hasAccessibilityPermission, hasActiveNativeWindow, let wid = observedWindowID {
@@ -2070,6 +2370,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         )
         if !actions.isEmpty {
             executeSyncActions(actions)
+        } else {
+            updateDisplayLinkPowerState()
         }
     }
 
@@ -2077,11 +2379,13 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
     private func startIdleWatchdog() {
         trackingTimer?.invalidate()
-        trackingTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.idleWatchdogTick()
             }
         }
+        timer.tolerance = 0.15
+        trackingTimer = timer
     }
 
     private func idleWatchdogTick() {
@@ -2089,6 +2393,26 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         guard launchPollTask == nil else { return }
         guard case .idle = syncController.mode else { return }
         guard let app = selectedApp, !app.isDetached, let running = app.runningApplication() else { return }
+
+        if hasActiveReadOnlyCGWindow, let wid = observedWindowID, observedPID == running.processIdentifier {
+            if AccessibilityHelper.isWindowOnScreen(windowID: wid) {
+                watchdogMissCount = 0
+                return
+            }
+            if let replacement = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: running.processIdentifier) {
+                watchdogMissCount = 0
+                bindReadOnlyCGWindow(pid: running.processIdentifier, windowID: replacement.windowID, liveFrame: replacement.cocoaFrame)
+                return
+            }
+            watchdogMissCount += 1
+            guard watchdogMissCount >= 2 else { return }
+            watchdogMissCount = 0
+            observedWindowID = nil
+            observedPID = nil
+            syncController.resetToIdle(observedAppFrame: nil)
+            updateStageState(.noWindow(app))
+            return
+        }
 
         if let window = observedWindow, observedPID == running.processIdentifier {
             // Fast single-window WindowServer on-screen check first (~10µs, zero cross-process AX IPC):
@@ -2122,6 +2446,16 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             // Only auto-attach if the target chat app itself or ChatDeck is frontmost;
             // never steal focus while the user is typing in WeChat or another app.
             guard running.isActive || NSApp.isActive else { return }
+            let pid = running.processIdentifier
+            if axProtectedBundleIDs.contains(app.bundleIdentifier)
+                || AccessibilityHelper.probeApplicationAXAccess(for: pid) == .apiDisabled {
+                axProtectedBundleIDs.insert(app.bundleIdentifier)
+                if let cg = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: pid) {
+                    updateStageState(.hidden)
+                    bindReadOnlyCGWindow(pid: pid, windowID: cg.windowID, liveFrame: cg.cocoaFrame)
+                }
+                return
+            }
             if let found = AccessibilityHelper.findMainWindow(for: running, cachedWindow: nil, preferredFrame: contentFrame),
                !AccessibilityHelper.isWindowMinimized(found) {
                 attachAndFocusRunningApp(app, running: running, previousApp: nil)
@@ -2147,6 +2481,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     self?.refreshRunningApps()
+                    self?.refreshInstalledApps()
                 }
             }
         )
@@ -2166,9 +2501,13 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         guard let bundleID = running.bundleIdentifier else { return }
 
         guard let managed = SettingsStore.shared.apps.first(where: { $0.bundleIdentifier == bundleID }) else {
+            updateDisplayLinkPowerState()
             return
         }
-        guard !managed.isDetached else { return }
+        guard !managed.isDetached else {
+            updateDisplayLinkPowerState()
+            return
+        }
 
         // Reject stale late-finishing unhides (notably Qt WeChat 4.x finishing ~480ms after user already switched away!)
         if let cancelUntil = cancelledUnhides[bundleID], Date() < cancelUntil, selectedApp?.bundleIdentifier != bundleID {
@@ -2248,6 +2587,30 @@ final class WindowOrchestrator: NSObject, ObservableObject {
 
         let pid = running.processIdentifier
 
+        if AccessibilityHelper.isTrusted && AccessibilityHelper.probeApplicationAXAccess(for: pid) == .apiDisabled {
+            let epoch = selectionEpoch
+            axProtectedBundleIDs.insert(managed.bundleIdentifier)
+            detachAXObserver()
+            readOnlyNeedsPersistAfterDrag = false
+            isMaximized = false
+            preMaximizeFrame = nil
+            if stageState != .hidden {
+                updateStageState(.hidden)
+            }
+            if isSwitchingToDifferentApp {
+                hideOtherManagedApps(except: managed.bundleIdentifier)
+            }
+            if let cg = AccessibilityHelper.findPrimaryOnScreenCGWindow(for: pid) {
+                bindReadOnlyCGWindow(pid: pid, windowID: cg.windowID, liveFrame: cg.cocoaFrame)
+            } else {
+                syncController.resetToIdle(observedAppFrame: nil)
+                sidebarController?.orderBesideActiveApp(onlyIfFrontmost: false)
+                startReadOnlyCGWindowPoll(pid: pid, epoch: epoch)
+            }
+            updateDisplayLinkPowerState()
+            return
+        }
+
         // Zero-AX fast path when the already-selected app simply re-activates (e.g. closing an image/popup
         // or returning from another app while its main window is already observed and on screen).
         if !isSwitchingToDifferentApp,
@@ -2260,6 +2623,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 syncController.noteObservedAppBaseline(currentObservedAppFastWindowServerFrame())
             }
             sidebarController?.orderBesideActiveApp(relativeTo: wid, activePID: pid)
+            updateDisplayLinkPowerState()
             return
         }
 
@@ -2315,19 +2679,27 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         } else {
             sidebarController?.orderBesideActiveApp(relativeTo: observedWindowID, activePID: observedPID)
         }
+        updateDisplayLinkPowerState()
     }
 
     private func handleAppTerminated(_ terminated: NSRunningApplication) {
         clearCachedWindow(for: terminated.processIdentifier)
+        if let bundleID = terminated.bundleIdentifier {
+            inFlightUnhides.remove(bundleID)
+        }
         if observedPID == terminated.processIdentifier {
             detachAXObserver()
+            readOnlyNeedsPersistAfterDrag = false
             syncController.resetToIdle(observedAppFrame: nil)
         }
         refreshRunningApps()
 
         if let current = selectedApp, current.bundleIdentifier == terminated.bundleIdentifier {
+            launchPollTask?.cancel()
+            launchPollTask = nil
             updateStageState(.notRunning(current))
         }
+        updateDisplayLinkPowerState()
     }
 
     private func refreshRunningApps() {
@@ -2341,11 +2713,44 @@ final class WindowOrchestrator: NSObject, ObservableObject {
         }
     }
 
+    private func refreshInstalledApps() {
+        let apps = SettingsStore.shared.apps
+        var installed: Set<String> = []
+        for app in apps {
+            if runningBundleIDs.contains(app.bundleIdentifier) || app.resolveAppURL() != nil {
+                installed.insert(app.bundleIdentifier)
+            }
+        }
+        if installedBundleIDs != installed {
+            installedBundleIDs = installed
+        }
+    }
+
+    private func observeScreenParameters() {
+        screenParamObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let screens = NSScreen.screens
+                guard !screens.isEmpty else { return }
+                if !self.isWorkspaceHidden,
+                   !self.hasActiveReadOnlyCGWindow,
+                   !screens.contains(where: { $0.visibleFrame.intersects(self.workspaceFrame) }) {
+                    self.resetWindowToCenter()
+                }
+                self.handleSidebarChangedScreen()
+            }
+        }
+    }
+
     // MARK: - Accessibility Permission Watcher & Settings Observer
 
     private func startPermissionWatcher() {
         permissionTimer?.invalidate()
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 let trusted = AccessibilityHelper.isTrusted
@@ -2365,6 +2770,8 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                 }
             }
         }
+        timer.tolerance = 0.25
+        permissionTimer = timer
     }
 
     private func observeSettingsChanges() {
@@ -2381,19 +2788,27 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     HotkeyManager.shared.reload()
                 }
                 if old.syncCombinedDockBadge != newSettings.syncCombinedDockBadge {
+                    DockBadgeMonitor.shared.refreshOwnDockTileBadge()
                     DockBadgeMonitor.shared.pollOnce()
                 }
                 if abs(old.sidebarWidth - newSettings.sidebarWidth) > 0.5 {
                     self.syncController.sidebarWidth = CGFloat(newSettings.sidebarWidth)
-                    let actions = self.syncController.beginProgrammaticShellMove(
-                        newWorkspaceFrame: self.workspaceFrame,
-                        preMoveAppFrame: self.currentObservedAppLiveFrame(),
-                        isAppSwitch: false,
-                        pushToActiveApp: self.hasActiveNativeWindow,
-                        initialPush: true,
-                        now: self.nowTime
-                    )
-                    self.executeSyncActions(actions)
+                    if self.hasActiveReadOnlyCGWindow,
+                       let wid = self.observedWindowID,
+                       let pid = self.observedPID,
+                       let liveFrame = AccessibilityHelper.liveWindowCocoaFrame(windowID: wid) {
+                        self.bindReadOnlyCGWindow(pid: pid, windowID: wid, liveFrame: liveFrame)
+                    } else {
+                        let actions = self.syncController.beginProgrammaticShellMove(
+                            newWorkspaceFrame: self.workspaceFrame,
+                            preMoveAppFrame: self.currentObservedAppLiveFrame(),
+                            isAppSwitch: false,
+                            pushToActiveApp: self.hasActiveNativeWindow,
+                            initialPush: true,
+                            now: self.nowTime
+                        )
+                        self.executeSyncActions(actions)
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -2403,6 +2818,7 @@ final class WindowOrchestrator: NSObject, ObservableObject {
             .sink { [weak self] apps in
                 guard let self else { return }
                 self.refreshRunningApps()
+                self.refreshInstalledApps()
                 if let currentID = self.selectedAppID, !apps.contains(where: { $0.id == currentID }) {
                     if let first = apps.first {
                         self.selectApp(first, allowAutoLaunch: false)
@@ -2420,8 +2836,10 @@ final class WindowOrchestrator: NSObject, ObservableObject {
     // MARK: - Context Menu Actions
 
     func quitManagedApp(_ app: ManagedApp) {
-        restoreCornerParkedAppsIfNeeded(to: contentFrame, onlyBundleID: app.bundleIdentifier)
-        app.runningApplication()?.terminate()
+        let bundleID = app.bundleIdentifier
+        restoreCornerParkedAppsAsync(to: contentFrame, onlyBundleID: bundleID) {
+            app.runningApplication()?.terminate()
+        }
     }
 
     func toggleDetachApp(_ app: ManagedApp) {
@@ -2433,8 +2851,9 @@ final class WindowOrchestrator: NSObject, ObservableObject {
                     syncController.resetToIdle(observedAppFrame: nil)
                     updateStageState(.detached(updated))
                 }
-                restoreCornerParkedAppsIfNeeded(to: contentFrame, onlyBundleID: updated.bundleIdentifier)
-                updated.runningApplication()?.unhide()
+                restoreCornerParkedAppsAsync(to: contentFrame, onlyBundleID: updated.bundleIdentifier) {
+                    updated.runningApplication()?.unhide()
+                }
             } else if selectedAppID == updated.id {
                 selectApp(updated, allowAutoLaunch: false)
             }

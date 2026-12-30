@@ -49,13 +49,6 @@ enum ChatDeckTheme {
             : Color.white
     }
 
-    /// Sculpted active icon tile surface on the sidebar rail
-    static func activeTile(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.165, green: 0.165, blue: 0.180) // #2A2A2E
-            : Color.white
-    }
-
     /// Recessed track / hover fill (borderless)
     static func recessed(_ scheme: ColorScheme) -> Color {
         scheme == .dark

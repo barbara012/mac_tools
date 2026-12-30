@@ -36,15 +36,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func present() {
-        WindowOrchestrator.shared.isAuxiliaryWindowOpen = true
         window?.center()
-        NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        WindowOrchestrator.shared.isAuxiliaryWindowOpen = false
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
@@ -53,6 +48,8 @@ struct SettingsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var orchestrator: WindowOrchestrator
     let onOpenAppPicker: () -> Void
+
+    @State private var showResetDefaultsAlert = false
 
     var body: some View {
         ZStack {
@@ -362,13 +359,21 @@ struct SettingsView: View {
                     .foregroundColor(ChatDeckTheme.textTertiary(colorScheme))
                 Spacer()
                 Button {
-                    store.resetDefaults()
+                    showResetDefaultsAlert = true
                 } label: {
                     Text("恢复默认 4 个聊天软件")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(ChatDeckTheme.textSecondary(colorScheme))
                 }
                 .buttonStyle(.plain)
+                .alert("恢复默认应用列表？", isPresented: $showResetDefaultsAlert) {
+                    Button("取消", role: .cancel) {}
+                    Button("恢复默认", role: .destructive) {
+                        store.resetDefaults()
+                    }
+                } message: {
+                    Text("将重置为默认的 4 个聊天应用（Telegram、QQ、微信、企业微信），你手动添加的其他应用和排序将被清除。")
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)

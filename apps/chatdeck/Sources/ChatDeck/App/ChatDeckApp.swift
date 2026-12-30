@@ -4,7 +4,7 @@ import Foundation
 
 @main
 @MainActor
-final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
+final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let updater = MacToolsUpdater(appID: "chatdeck", appDisplayName: "ChatDeck")
 
     private var sidebarController: SidebarWindowController?
@@ -12,6 +12,7 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
     private var appPickerController: AppPickerWindowController?
     private var settingsController: SettingsWindowController?
     private var statusItem: NSStatusItem?
+    private var statusMenu: NSMenu?
     private var cancellables: Set<AnyCancellable> = []
 
     static func main() {
@@ -102,12 +103,6 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
                 self?.updateStatusItemVisibility(show)
             }
             .store(in: &cancellables)
-
-        Publishers.CombineLatest(SettingsStore.shared.$apps, DockBadgeMonitor.shared.$badgesByBundleID)
-            .sink { [weak self] _, _ in
-                self?.rebuildStatusItemMenu()
-            }
-            .store(in: &cancellables)
     }
 
     private func updateStatusItemVisibility(_ visible: Bool) {
@@ -118,21 +113,29 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
                     btn.image = NSImage(systemSymbolName: "rectangle.split.2x1.fill", accessibilityDescription: "ChatDeck")
                     btn.image?.isTemplate = true
                 }
+                let menu = NSMenu()
+                menu.delegate = self
+                item.menu = menu
+                statusMenu = menu
                 statusItem = item
             }
-            rebuildStatusItemMenu()
         } else {
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
                 statusItem = nil
+                statusMenu = nil
             }
         }
     }
 
-    private func rebuildStatusItemMenu() {
-        guard let statusItem else { return }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
+        populateStatusItemMenu(menu)
+    }
 
-        let menu = NSMenu()
+    private func populateStatusItemMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+
         let toggleItem = NSMenuItem(title: "显示 / 隐藏工作台", action: #selector(menuToggleWorkspace), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
@@ -150,9 +153,11 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
             item.keyEquivalentModifierMask = []
             item.tag = idx
             item.target = self
-            let icon = app.loadIcon()
-            icon.size = NSSize(width: 16, height: 16)
-            item.image = icon
+            // Copy before resizing so we NEVER mutate AppIconCache.shared's cached NSImage in place!
+            let cachedIcon = app.loadIcon()
+            let menuIcon = (cachedIcon.copy() as? NSImage) ?? cachedIcon
+            menuIcon.size = NSSize(width: 16, height: 16)
+            item.image = menuIcon
             menu.addItem(item)
         }
 
@@ -182,8 +187,6 @@ final class ChatDeckAppDelegate: NSObject, NSApplicationDelegate {
 
         let quitItem = NSMenuItem(title: "退出 ChatDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
-
-        statusItem.menu = menu
     }
 
     // MARK: - Main Application Menu

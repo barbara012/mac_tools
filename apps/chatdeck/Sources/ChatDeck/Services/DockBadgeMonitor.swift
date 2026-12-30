@@ -23,11 +23,13 @@ final class DockBadgeMonitor: ObservableObject {
     func start() {
         stop()
         pollOnce()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.pollOnce()
             }
         }
+        t.tolerance = 0.35
+        timer = t
     }
 
     func stop() {
@@ -39,12 +41,19 @@ final class DockBadgeMonitor: ObservableObject {
         badgesByBundleID[app.bundleIdentifier]
     }
 
+    func refreshOwnDockTileBadge() {
+        updateOwnDockTileBadge(
+            fetched: badgesByBundleID,
+            managedApps: SettingsStore.shared.apps,
+            enabled: SettingsStore.shared.settings.syncCombinedDockBadge
+        )
+    }
+
     func pollOnce() {
         guard !isPolling else { return }
         isPolling = true
 
         let managedApps = SettingsStore.shared.apps
-        let syncDockBadge = SettingsStore.shared.settings.syncCombinedDockBadge
         let axTrusted = AccessibilityHelper.isTrusted
 
         workerQueue.async { [weak self] in
@@ -55,7 +64,12 @@ final class DockBadgeMonitor: ObservableObject {
                 if self.badgesByBundleID != fetched {
                     self.badgesByBundleID = fetched
                 }
-                self.updateOwnDockTileBadge(fetched: fetched, managedApps: managedApps, enabled: syncDockBadge)
+                // Read current settings on MainActor so toggling `syncCombinedDockBadge` mid-poll takes effect immediately.
+                self.updateOwnDockTileBadge(
+                    fetched: fetched,
+                    managedApps: SettingsStore.shared.apps,
+                    enabled: SettingsStore.shared.settings.syncCombinedDockBadge
+                )
             }
         }
     }

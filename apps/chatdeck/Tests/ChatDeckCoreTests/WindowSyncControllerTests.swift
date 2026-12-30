@@ -1072,4 +1072,57 @@ final class WindowSyncControllerTests: XCTestCase {
         XCTAssertLessThan(settledAt ?? 99, 0.40, "Should adopt deterministic clamp well before the 1.10s timeout")
         XCTAssertEqual(controller.workspaceFrame, CGRect(x: 500, y: 260, width: 772, height: 520))
     }
+
+    // MARK: - 19. Read-Only CGWindow Reverse-Lock Aligns Sidebar & Shared Footprint (Apple Messages)
+
+    func testAdoptReadOnlyAppFrameAlignsSidebarAndContentForSystemProtectedApps() {
+        let controller = makeController() // initial workspace: x=100, y=100, w=1072, h=700 (sidebarWidth=72)
+
+        // Apple Messages sits at x=300, y=180, w=1024, h=768 (different height and position)
+        let messagesFrame = CGRect(x: 300, y: 180, width: 1024, height: 768)
+        let changed = controller.adoptReadOnlyAppFrame(messagesFrame)
+
+        XCTAssertTrue(changed)
+        XCTAssertEqual(controller.mode, .idle)
+        XCTAssertEqual(controller.sidebarFrame, CGRect(x: 228, y: 180, width: 72, height: 768))
+        XCTAssertEqual(controller.contentFrame, messagesFrame)
+
+        // Repeating the exact same frame reports no movement (zero redundant sidebar updates)
+        XCTAssertFalse(controller.adoptReadOnlyAppFrame(messagesFrame))
+
+        // Tiny popup windows (< minimumObservedAppWidth/Height) are safely ignored
+        XCTAssertFalse(controller.adoptReadOnlyAppFrame(CGRect(x: 0, y: 0, width: 120, height: 80)))
+        XCTAssertEqual(controller.contentFrame, messagesFrame)
+    }
+
+    // MARK: - 20. Left-Edge Clamped Sidebar Visibility (Single vs Multi-Monitor)
+
+    func testVisibleSidebarFrameClampsWhenOffScreenLeftEdgeOnSingleMonitor() {
+        let singleScreen = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
+        // Chat window snapped flush at x=0 -> proposed sidebar is x=-72 (100% off-screen)
+        let proposed = CGRect(x: -72, y: 100, width: 72, height: 740)
+        let clamped = WindowSyncController.visibleSidebarFrame(for: proposed, screens: singleScreen)
+        XCTAssertEqual(clamped, CGRect(x: 0, y: 100, width: 72, height: 740))
+
+        // Normal on-screen position remains untouched
+        let normal = CGRect(x: 120, y: 100, width: 72, height: 740)
+        XCTAssertEqual(WindowSyncController.visibleSidebarFrame(for: normal, screens: singleScreen), normal)
+    }
+
+    func testVisibleSidebarFrameAllowsNegativeXWhenAdjacentMonitorCoversIt() {
+        let dualScreens = [
+            CGRect(x: -1920, y: 0, width: 1920, height: 1080), // Left external display
+            CGRect(x: 0, y: 0, width: 1512, height: 982)       // Right primary display
+        ]
+        // Chat window at x=0 on primary display -> sidebar at x=-72 is 100% visible on the left display!
+        let acrossSeam = CGRect(x: -72, y: 100, width: 72, height: 740)
+        XCTAssertEqual(WindowSyncController.visibleSidebarFrame(for: acrossSeam, screens: dualScreens), acrossSeam)
+
+        // Chat window at x=-1920 (far-left edge of left display) -> sidebar at x=-1992 clamps to x=-1920!
+        let farLeft = CGRect(x: -1992, y: 100, width: 72, height: 740)
+        XCTAssertEqual(
+            WindowSyncController.visibleSidebarFrame(for: farLeft, screens: dualScreens),
+            CGRect(x: -1920, y: 100, width: 72, height: 740)
+        )
+    }
 }
